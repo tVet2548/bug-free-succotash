@@ -279,6 +279,10 @@ struct DeviceTreeSummary {
     std::string wdtCompatible;
     uint64_t wdtClockBeforeHz = 0;
     uint64_t wdtClockAfterHz = 0;
+    uint64_t sepRegPhys = 0;
+    uint32_t sepRxIrq = 0;
+    uint64_t aesRegPhys = 0, aesRegSize = 0;
+    uint32_t aesIrq = 0;
     uint64_t wdtRegPhys = 0;
     uint64_t wdtRegSize = 0;
     bool hasPmgrNode = false;
@@ -878,6 +882,26 @@ void patchArmIoClocksRec(const DtNode& armIoRoot,
     if (prepareForBoot && (nodeName == "pmp" || nodeName == "vxd")) {
         setDtPropValue(node, "compatible", std::vector<uint8_t>{'~', 0});
         modified = true;
+    }
+
+    if (nodeName == "sep" && out.model == "iPhone9,1" &&
+        compatList.find("iop,t8010") != std::string::npos) {
+        const auto irqs = readDtUint32Array(findDtProp(node, "interrupts"));
+        uint64_t base = 0, span = 0;
+        resolveArmIoRegRegion(armIoRoot, node, base, span);
+        if (irqs.size() == 4 && irqs[2] > 0 && irqs[2] < 256 &&
+            base >= kD10ApSocMmioBase && base <= kD10ApSocMmioEnd - 0x4040 && span >= 0x4040) {
+            out.sepRegPhys = base;
+            out.sepRxIrq = irqs[2]; // third line: IOP -> AP mailbox nonempty
+        }
+    }
+
+    if (nodeName == "aes" && compatList == "aes,s8000") {
+        const auto irqs = readDtUint32Array(findDtProp(node, "interrupts"));
+        if (!irqs.empty() && irqs[0] != 0U && irqs[0] < 256U) {
+            resolveArmIoRegRegion(armIoRoot, node, out.aesRegPhys, out.aesRegSize);
+            out.aesIrq = irqs[0];
+        }
     }
 
     if (isWdt) {
@@ -1573,6 +1597,21 @@ void patchArmIoClocksRec(const DtNode& armIoRoot,
     }
 
     if (isDisp0DeviceNode(nodeName, compatList)) {
+        // iBoot supplies the H7 pipe with two groups of four LE32 words:
+        // active extent and three blanking intervals for each axis. Use
+        // virtual panel timings only when firmware did not supply a mode.
+        if (prepareForBoot && nodeName == "disp0" && compatList == "disp0,t8010" &&
+            !findDtProp(node, "display-timing-info") &&
+            (!findDtProp(node, "width") || readDtUint(*findDtProp(node, "width")) == kGuestFbWidth) &&
+            (!findDtProp(node, "height") || readDtUint(*findDtProp(node, "height")) == kGuestFbHeight)) {
+            std::vector<uint8_t> timing;
+            for (uint32_t word : {kGuestFbWidth, 16U, 16U, 8U, kGuestFbHeight, 8U, 8U, 2U}) {
+                const auto bytes = encodeDtUintSized(word, 4U);
+                timing.insert(timing.end(), bytes.begin(), bytes.end());
+            }
+            setDtPropValue(node, "display-timing-info", timing);
+            modified = true;
+        }
         out.hasDisp0Node = true;
         const auto regs = resolveArmIoAllRegRegions(armIoRoot, node, nodeName);
         out.disp0Regions.insert(out.disp0Regions.end(), regs.begin(), regs.end());
@@ -2934,7 +2973,8 @@ LoadedXnuImage loadXnuKernelIntoGuestRam(
     size_t guestRamSize,
     uint64_t guestPhysBase,
     bool verboseBoot,
-    bool safeMode) {
+    bool safeMode,
+    uint32_t apfsRootPartition) {
 
     LoadedXnuImage result;
     if (!guestRam || guestRamSize < 64ULL * 1024ULL * 1024ULL) {
@@ -3102,10 +3142,19 @@ LoadedXnuImage loadXnuKernelIntoGuestRam(
         }
     }
 
-    const std::string bootCmdLine = verboseBoot
+    // XNU routes printf away from the video console when serial is enabled.
+    const bool videoConsole = verboseBoot && !safeMode && apfsRootPartition != 0;
+    std::string bootCmdLine = verboseBoot
         // acc_system_id: no accessory ID hardware here; without it IOAccessoryManager panics.
         ? (safeMode ? "-v -x serial=3 debug=0x8 apcie=0x103 acc_system_id=1" : "-v serial=3 debug=0x14e apcie=0x103 acc_system_id=1")
         : (safeMode ? "-x serial=3 debug=0x8 apcie=0x103 acc_system_id=1" : "serial=3 debug=0x8 apcie=0x103 acc_system_id=1");
+
+    if (apfsRootPartition != 0U) {
+        // Namespace 1 is disk0. The 15G77 restore image puts the system in the
+        // first volume of its APFS container. XNU falls back to Apple_HFS without rd.
+        if (videoConsole) bootCmdLine = "-v serial=0 debug=0x100 apcie=0x103 acc_system_id=1";
+        bootCmdLine += " rd=disk0s" + std::to_string(apfsRootPartition) + "s1";
+    }
 
     // Map real DeviceTree right after kernel image (inside [physBase .. topOfKernelData))
     uint64_t topOff = (kernelLoadOffset + totalKernelSpan + 0x3FFFULL) & ~0x3FFFULL;
@@ -3160,6 +3209,11 @@ LoadedXnuImage loadXnuKernelIntoGuestRam(
                     result.wdtClockIdsStr = dtSum.wdtClockIdsStr;
                     result.wdtClockBeforeHz = dtSum.wdtClockBeforeHz;
                     result.wdtClockAfterHz = dtSum.wdtClockAfterHz;
+                    result.sepRegPhys = dtSum.sepRegPhys;
+                    result.sepRxIrq = dtSum.sepRxIrq;
+                    result.aesRegPhys = dtSum.aesRegPhys;
+                    result.aesRegSize = dtSum.aesRegSize;
+                    result.aesIrq = dtSum.aesIrq;
                     result.wdtRegPhys = dtSum.wdtRegPhys;
                     result.wdtRegSize = dtSum.wdtRegSize;
                     result.hasPmgrNode = dtSum.hasPmgrNode;
@@ -3216,7 +3270,7 @@ LoadedXnuImage loadXnuKernelIntoGuestRam(
     args.memSize = guestRamSize;
     args.topOfKernelData = guestPhysBase + topOff + 0x4000ULL;
     args.video.v_baseAddr = guestPhysBase + 0x50000000ULL;
-    args.video.v_display = 1;
+    args.video.v_display = videoConsole ? 0 : 1;
     args.video.v_rowBytes = kGuestFbWidth * 4ULL;
     args.video.v_width = kGuestFbWidth;
     args.video.v_height = kGuestFbHeight;

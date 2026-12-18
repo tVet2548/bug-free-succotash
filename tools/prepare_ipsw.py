@@ -1605,6 +1605,7 @@ def build_prealigned_kernel_image(kernel_bytes: bytes) -> Tuple[bytes, Dict[str,
 def locate_d10ap_paths(manifest: dict) -> Dict[str, str]:
     identities = manifest.get("BuildIdentities", [])
     selected = None
+    selected_is_d10 = False
     for ident in identities:
         info = ident.get("Info", {})
         if info.get("DeviceClass", "").lower() == "d10ap" or info.get("Variant", "").startswith(
@@ -1613,16 +1614,53 @@ def locate_d10ap_paths(manifest: dict) -> Dict[str, str]:
             manifest_map = ident.get("Manifest", {})
             if "KernelCache" in manifest_map and "DeviceTree" in manifest_map:
                 selected = manifest_map
-                if info.get("DeviceClass", "").lower() == "d10ap":
+                selected_is_d10 = info.get("DeviceClass", "").lower() == "d10ap"
+                if selected_is_d10:
                     break
     if not selected:
         raise ValueError("Could not locate D10AP BuildIdentity in BuildManifest.plist")
 
+    sep_entry = selected.get("SEP", {}) if selected_is_d10 else {}
+    digest = sep_entry.get("Digest")
     return {
+        "sep": sep_entry.get("Info", {}).get("Path", ""),
+        "sep_sha384": digest.hex() if isinstance(digest, bytes) else "",
         "kernelcache": selected["KernelCache"]["Info"]["Path"],
         "devicetree": selected["DeviceTree"]["Info"]["Path"],
         "os_dmg": selected.get("OS", {}).get("Info", {}).get("Path", ""),
         "restore_ramdisk": selected.get("RestoreRamDisk", {}).get("Info", {}).get("Path", ""),
+    }
+
+
+def extract_sep_component(
+    zf: zipfile.ZipFile, paths: Dict[str, str], firmware_dir: Path
+) -> Dict[str, Any] | None:
+    """Preserve the vendor's D10 SEP component without resigning or repackaging it."""
+    member = paths["sep"]
+    if not member:
+        return None
+    info = zf.getinfo(member)
+    if not 0 < info.file_size <= 16 * 1024 * 1024:
+        raise ValueError("D10 SEP component has an unexpected size")
+    raw = zf.read(info)
+    sha384 = hashlib.sha384(raw).hexdigest()
+    if sha384 != paths["sep_sha384"]:
+        raise ValueError("D10 SEP component does not match the BuildManifest SHA-384")
+    seq_tag, body, end = _read_der_tlv(raw, 0)
+    magic_tag, magic, _ = _read_der_tlv(body, 0)
+    if seq_tag != 0x30 or end != len(raw) or magic_tag != 0x16 or magic != b"IM4P":
+        raise ValueError("Expected an IM4P container in the D10 BuildManifest")
+    component = parse_im4p_or_img4(raw)
+    if component.fourcc != "sepi":
+        raise ValueError("Expected an IM4P sepi component in the D10 BuildManifest")
+    filename = "sep-firmware.d10.RELEASE.im4p"
+    (firmware_dir / filename).write_bytes(raw)
+    return {
+        "file": filename,
+        "container": component.magic,
+        "fourcc": component.fourcc,
+        "size_bytes": len(raw),
+        "sha384": sha384,
     }
 
 
@@ -1811,6 +1849,7 @@ def prepare_sandbox_from_ipsw(ipsw_path: Path, out_sandbox_dir: Path) -> Dict[st
         manifest = plistlib.loads(manifest_bytes)
         paths = locate_d10ap_paths(manifest)
         names = set(zf.namelist())
+        sep_component = extract_sep_component(zf, paths, firmware_dir)
 
         kernel_raw_container = zf.read(paths["kernelcache"])
         kernel_im4p = parse_im4p_or_img4(kernel_raw_container)
@@ -1913,6 +1952,7 @@ def prepare_sandbox_from_ipsw(ipsw_path: Path, out_sandbox_dir: Path) -> Dict[st
         "devicetree_format": dt_format,
         "devicetree_verification": dt_info,
         "ramdisk_file": ramdisk_extracted,
+        "sep_component": sep_component,
         "rootfs_image": "ios11_rootfs.img" if rootfs_info.get("size_bytes", 0) > 0 else "",
         "rootfs_image_format": rootfs_info.get("format", "none"),
         "rootfs_converter": rootfs_info.get("converter", "none"),
@@ -1987,6 +2027,8 @@ def run_self_test() -> None:
         root_prop0_len = struct.unpack_from("<I", dt_raw_test, 8 + 32)[0]
         struct.pack_into("<I", dt_raw_test, 8 + 32, root_prop0_len | 0x80000000)
         dt_im4p = build_synthetic_im4p("dtre", "DeviceTree-d10ap", bytes(dt_raw_test))
+        sep_im4p = build_synthetic_im4p("sepi", "Synthetic SEP fixture", b"SEP_FIXTURE_BYTES")
+        sep_path = "Firmware/all_flash/sep-firmware.d10.RELEASE.im4p"
         rd_im4p = build_synthetic_im4p("rdsk", "RamDisk-15G77", b"HFSJ_RAMDISK_PAYLOAD")
         os_dmg_payload = _build_test_udif_zlib_dmg()
 
@@ -1999,6 +2041,7 @@ def run_self_test() -> None:
                     "Manifest": {
                         "KernelCache": {"Info": {"Path": "kernelcache.release.iphone9"}},
                         "DeviceTree": {"Info": {"Path": "Firmware/all_flash/DeviceTree.d10ap.im4p"}},
+                        "SEP": {"Info": {"Path": sep_path}, "Digest": hashlib.sha384(sep_im4p).digest()},
                         "RestoreRamDisk": {"Info": {"Path": "058-00000-001.dmg"}},
                         "OS": {"Info": {"Path": "058-00000-002.dmg"}},
                     },
@@ -2008,12 +2051,27 @@ def run_self_test() -> None:
 
         with zipfile.ZipFile(fake_ipsw, "w") as zf:
             zf.writestr("BuildManifest.plist", plistlib.dumps(manifest))
+            zf.writestr(sep_path, sep_im4p)
             zf.writestr("kernelcache.release.iphone9", kernel_im4p)
             zf.writestr("Firmware/all_flash/DeviceTree.d10ap.im4p", dt_im4p)
             zf.writestr("058-00000-001.dmg", rd_im4p)
             zf.writestr("058-00000-002.dmg", os_dmg_payload)
 
         result = prepare_sandbox_from_ipsw(fake_ipsw, sandbox_out)
+        sep_record = result["sep_component"]
+        assert sep_record["container"] == "IM4P" and sep_record["fourcc"] == "sepi"
+        assert (sandbox_out / "firmware" / sep_record["file"]).read_bytes() == sep_im4p
+        paths = locate_d10ap_paths(manifest)
+        with zipfile.ZipFile(fake_ipsw) as zf:
+            try:
+                extract_sep_component(zf, {**paths, "sep_sha384": "0" * 96}, tmp_path)
+            except ValueError as exc:
+                assert "BuildManifest SHA-384" in str(exc)
+            else:
+                raise AssertionError("SEP digest mismatch accepted")
+        assert not (tmp_path / sep_record["file"]).exists()
+        manifest["BuildIdentities"][0]["Info"]["DeviceClass"] = "d101ap"
+        assert locate_d10ap_paths(manifest)["sep"] == ""
         assert result["kernel_macho_verification"]["valid_arm64_macho"] is True
         assert result["kernel_patch_report"]["patch_count"] == 1
         pre_path = sandbox_out / "firmware" / "kernel_prealigned.bin"

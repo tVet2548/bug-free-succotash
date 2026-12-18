@@ -29,6 +29,27 @@ struct WatchdogSnapshot {
     std::string lastUartLine;
 };
 
+// The CPU publishes short trace windows more often than the watchdog polls.
+class BootProgressSamples {
+public:
+    void observe(uint32_t uniquePcs) {
+        auto peak = peak_.load(std::memory_order_relaxed);
+        while (!peak_.compare_exchange_weak(peak, peak < uniquePcs ? uniquePcs : peak,
+                                            std::memory_order_relaxed)) {}
+    }
+
+    uint32_t takePeak() {
+        return peak_.exchange(0, std::memory_order_relaxed);
+    }
+
+    static bool isProgress(uint64_t retiredInstructions, uint32_t peakUniquePcs) {
+        return retiredInstructions >= 4096 && peakUniquePcs > 8;
+    }
+
+private:
+    std::atomic<uint32_t> peak_{0};
+};
+
 class VmWatchdog {
 public:
     using AbortCallback = std::function<void(WatchdogState, const std::string&)>;
@@ -45,10 +66,13 @@ public:
                uint64_t uartHangMs = 30000ULL,
                uint64_t gpuHangMs = 20000ULL,
                uint64_t uartProgressHangMs = 0ULL,
-               ProgressCallback onCheckProgress = nullptr);
+               ProgressCallback onCheckProgress = nullptr,
+               uint64_t userspaceProgressHangMs = 0ULL);
     void stop();
 
     void onUartLine(const std::string& line);
+    void onVideoConsoleOutput();
+    void onSharedCacheAccess();
     void onGpuFramePresented();
     void setSpringBoardPhase(bool active);
 
@@ -69,10 +93,13 @@ private:
     uint64_t uartWarnMs_ = 15000ULL;
     uint64_t uartHangMs_ = 30000ULL;
     uint64_t uartProgressHangMs_ = 0ULL;
+    uint64_t userspaceProgressHangMs_ = 0ULL;
     uint64_t gpuHangMs_ = 20000ULL;
 
     uint64_t bootStartMs_ = 0;
     uint64_t lastUartMs_ = 0;
+    uint64_t lastVideoMs_ = 0;
+    uint64_t sharedCacheMs_ = 0;
     uint64_t lastGpuFrameMs_ = 0;
     bool springBoardActive_ = false;
     bool progressExtendedLogged_ = false;

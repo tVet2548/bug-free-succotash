@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">iOS 11 VM</string>
+    <string name="boot_wait_display">Đang chờ hình ảnh từ iOS…</string>
+    <string name="boot_stopped">Máy ảo đã dừng</string>
+    <string name="boot_progress">XNU · %1$d:%2$02d · %3$d dòng UART\nCPU · %4$d triệu lệnh</string>
     <string name="miui_header_title">iOS 11.4.1 Userspace</string>
     <string name="miui_header_subtitle">HTC U11+ · Adreno 540 · Non-Root</string>
     <string name="switch_verbose_boot">Hiện dòng chữ khi khởi động (Verbose Boot -v)</string>

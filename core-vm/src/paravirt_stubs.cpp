@@ -3,6 +3,14 @@
 
 namespace iosvm {
 
+namespace {
+// D10AP /arm-io/mca0..4: five contiguous 16 KiB register banks.
+constexpr bool isMcaRegister(uint64_t address, uint32_t offset) {
+    return address >= 0x20A0A0000ULL && address < 0x20A0B4000ULL &&
+           (address & 0x3FFFULL) == offset;
+}
+} // namespace
+
 const std::vector<ParavirtStubDescriptor>& ParavirtStubRegistry::catalog() {
     static const std::vector<ParavirtStubDescriptor> kCatalog = {
         // Apple Telemetry, Analytics & Crash Reporting (high CPU/RAM overhead)
@@ -173,6 +181,8 @@ uint64_t ParavirtStubRegistry::handleMmioRead(uint64_t paddr, uint8_t sizeBytes)
         intercepts_++;
         const uint64_t aligned = paddr & ~0x3ULL;
         auto readSocWord = [&](uint64_t wAligned) -> uint32_t {
+            if (isMcaRegister(wAligned, 0)) return 5U; // T8010 MCA version
+            if (isMcaRegister(wAligned, 4)) return 0x00100010U; // TX/RX FIFO depths
             // SCL/SDA pins of i2c0..3 (DT function-iic_scl/sda): idle lines are pulled high.
             if (wAligned >= 0x20F100000ULL && wAligned < 0x20F101000ULL) {
                 const uint64_t pin = (wAligned - 0x20F100000ULL) / 4ULL;
@@ -281,6 +291,10 @@ bool ParavirtStubRegistry::handleMmioWrite(uint64_t paddr, uint64_t value, uint8
                 } else if (accOff == 0x00410020ULL) {
                     nextVal &= ~(1U << 11);
                 }
+            } else if (isMcaRegister(wAligned, 0x0C)) {
+                // D10AP mca0..4: AppleAE2MCA writes register 3 then polls
+                // bits 0 and 1 for reset completion. No audio DMA is in flight.
+                nextVal &= ~3U;
             } else if (wAligned == 0x201D01000ULL) {
                 // Apple T8010 GPU Fender MMIO (DT //arm-io/sgx reg[1] = 0x201D00000+0x20000):
                 // AGXG9P (ProbeConfig / kick helpers) writes 0x11 / (x | 0x10) to +0x1000 and

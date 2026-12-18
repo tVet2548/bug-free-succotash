@@ -55,11 +55,19 @@ Sau khi hoàn tất, thư mục `ios11_sandbox/` sẽ chứa đầy đủ:
 - `firmware/ramdisk.d10ap.raw`
 - `ios11_rootfs.img`
 - `rootfs/` (4 Dummy ARM64 Mach-O Stubs cho `CommCenter`, `locationd`, `biometrickitd`, `cloudd`)
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:f63f46b89f50c168767bf76b46833e5a5b73f514ec8de7f8207c62b5b9c8869f -->
+
 - `sandbox_manifest.json`
+
+Nếu BuildManifest của D10AP có mục `SEP`, công cụ xuất nguyên bản `firmware/sep-firmware.d10.RELEASE.im4p` và ghi kết quả kiểm tra SHA-384 vào mục `sep_component`. Tệp này được lưu cùng bộ firmware để phục vụ phát triển thiết bị ảo. Việc đổi tên thành `sep-firmware.img4` hoặc chép tệp vào thư mục sandbox không khởi động bộ xử lý SEP trong máy ảo.
 
 ---
 
 ### Bước 3: Nhập gói IPSW vào App & Khởi chạy iOS 11
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 1. Mở ứng dụng **iOS 11 VM** trên HTC U11+ → nhấn nút **`Nhập Gói IPSW (.7z.part / .part / .zip)`** trong mục **Kho chứa Sandbox iOS 11**.
 2. Chọn **tất cả các tệp `.7z.part01`, `.7z.part02`** (hoặc `.part` / `.7z` / `.zip`) cùng lúc. App sẽ tự động sắp xếp phần theo thứ tự số, ghép luồng trên bộ nhớ đĩa (không tràn RAM) và giải nén thẳng vào:

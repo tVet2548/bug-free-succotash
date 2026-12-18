@@ -29,11 +29,20 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
-    <!-- Diagnostics banner stays hidden (all logs go silently to ios11_sandbox/logs/uart_kernel.log) -->
+    <!-- Host boot status, never copied into guest pixels or screenshots. -->
     <TextView
         android:id="@+id/tvVmDiagnosticsBanner"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
+        android:layout_marginHorizontal="24dp"
+        android:drawablePadding="32dp"
+        android:fontFamily="monospace"
+        android:gravity="center"
+        android:textColor="#E6EDF3"
+        android:textSize="14sp"
+        android:maxLines="20"
+        android:ellipsize="end"
+        app:layout_constraintBottom_toBottomOf="parent"
         android:visibility="gone"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"

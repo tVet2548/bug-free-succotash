@@ -1,3 +1,4 @@
+#include "hfs_data_seed.h"
 #include "d10ap_machine.h"
 #include "dual_logger.h"
 #include "sandbox_ffi.h"
@@ -26,6 +27,11 @@ namespace fs = std::filesystem;
 namespace iosvm {
 
 namespace {
+// H7 primary display pipe, region 0. Status is write-one-to-clear.
+constexpr uint64_t kPipeEnable = 0x1028;
+constexpr uint64_t kPipeStatus = 0x102c;
+constexpr uint32_t kPipeFrameEvents = 0x9; // vertical blank and frame completion
+
 
 uint64_t steadyNowMs() {
     using namespace std::chrono;
@@ -524,6 +530,15 @@ constexpr uint8_t kAesInvShiftRows[16] = {
 
 } // namespace
 
+// XNU uses the same 24 MHz timebase for MMIO, system registers and timer
+// interrupts. During interpreted APFS boot, give the CPU four times as much
+// work per guest second. Host watchdog and UI deadlines remain in wall time.
+uint64_t D10ApMachine::guestCounterTicks() const {
+    const uint64_t now = monotonicCounterTicks();
+    const uint64_t end = std::min(now, slowBootEnd_.load(std::memory_order_relaxed));
+    return guestCounterStart_ + (end - hostCounterStart_) / 4ULL + (now - end);
+}
+
 D10ApMachine::~D10ApMachine() {
     stop();
 }
@@ -584,6 +599,17 @@ bool D10ApMachine::start(const VmBootConfig& cfg) {
     guestRam_ = static_cast<uint8_t*>(mapped);
     dirtyBlocks_.assign(guestRamSize_ / kSnapshotBlockSize, 0U);
 
+    const uint32_t apfsRootPartition = openStorageBackingFiles();
+
+    hostCounterStart_ = monotonicCounterTicks();
+    guestCounterStart_ = hostCounterStart_;
+    videoConsole_ = apfsRootPartition && cfg.verboseBoot && !cfg.safeMode;
+    slowBootEnd_.store(apfsRootPartition ? UINT64_MAX : hostCounterStart_);
+    if (apfsRootPartition) {
+        DualLogger::instance().log(LogStream::UartKernel,
+            "[D10AP_CLOCK] APFS boot: 1 guest second per 4 host seconds until graphics handoff");
+    }
+
     // Load real XNU ARM64 Mach-O kernelcache (NO dummy/fake fallback!)
     LoadedXnuImage stagedKernel = loadXnuKernelIntoGuestRam(
         cfg.sandboxRoot,
@@ -591,17 +617,15 @@ bool D10ApMachine::start(const VmBootConfig& cfg) {
         guestRamSize_,
         kGuestDramBase,
         cfg.verboseBoot,
-        cfg.safeMode);
+        cfg.safeMode,
+        apfsRootPartition);
 
     if (!stagedKernel.ok) {
+        stop();
         std::lock_guard<std::mutex> lock(stateMutex_);
         loadedKernel_ = std::move(stagedKernel);
         lastError_ = loadedKernel_.errorMessage;
         haltReason_ = loadedKernel_.errorMessage;
-        munmap(guestRam_, guestRamSize_);
-        guestRam_ = nullptr;
-        guestRamSize_ = 0;
-        dirtyBlocks_.clear();
         return false;
     }
 
@@ -618,6 +642,10 @@ bool D10ApMachine::start(const VmBootConfig& cfg) {
         if (loadedKernel_.bootArgsPhys >= kGuestDramBase) {
             markRamDirty(loadedKernel_.bootArgsPhys - kGuestDramBase, 0x4000U);
         }
+        sepRom_ = {};
+        sepBase_ = loadedKernel_.sepRegPhys;
+        sepRxIrq_ = loadedKernel_.sepRxIrq;
+        sepMissingBackendLogged_ = false;
         wdtRegs_.regs.fill(0U);
         wdtRegs_.initializedLogged = false;
         wdtRegs_.basePhys = (loadedKernel_.hasWdtNode && loadedKernel_.wdtRegPhys != 0ULL)
@@ -637,7 +665,14 @@ bool D10ApMachine::start(const VmBootConfig& cfg) {
             : 256U;
     }
 
-    openStorageBackingFiles();
+    {
+        std::lock_guard<std::mutex> lock(aesMutex_);
+        aes_ = {};
+        aesBase_ = loadedKernel_.aesRegPhys;
+        aesSize_ = loadedKernel_.aesRegSize;
+        aesIrq_ = loadedKernel_.aesIrq;
+    }
+    initAesUid();
     initHardwareFromDt();
 
     // Ensure Setup Wizard bypass plist is seeded
@@ -859,7 +894,7 @@ bool D10ApMachine::runSlirpProbe(std::string& outSummary) {
 
 namespace {
 constexpr uint32_t kSnapshotMagic = 0x534E5031U; // "SNP1"
-constexpr uint32_t kSnapshotVersion = 3U;
+constexpr uint32_t kSnapshotVersion = 7U;
 
 struct SnapshotFileHeader {
     uint32_t magic = kSnapshotMagic;
@@ -893,6 +928,23 @@ struct SnapshotFileHeader {
     uint32_t aicPending[8]{};
     uint32_t aicMask[8]{};
     char sourceFormat[48]{};
+    // Version 4 appends clock state to the complete version 3 header.
+    uint64_t guestTicks = 0;
+    uint64_t slowBoot = 0;
+    uint64_t cntpCtl = 0, cntpCval = 0;
+    uint64_t cntvCtl = 0, cntvCval = 0;
+    uint64_t aesBase = 0, aesSize = 0;
+    uint32_t aesIrq = 0, videoConsole = 0; // formerly reserved, zero on UART snapshots
+    S8000AesState aes{};
+    // v6: exception return context and user/kernel thread state.
+    uint64_t mode = 5, daif = 0x3C0, spEl0 = 0;
+    uint64_t spsrEl1 = 0, elrEl1 = 0, esrEl1 = 0, farEl1 = 0;
+    uint64_t tpidrEl0 = 0, tpidrRoEl0 = 0, tpidrEl1 = 0;
+    // v7 appends the SEP ROM mailbox; v3-v6 keep the prior no-mailbox behavior.
+    uint64_t sepBase = 0;
+    uint32_t sepRxIrq = 0;
+    uint32_t sepReserved = 0;
+    D10ApSepRom sepRom;
 };
 
 bool isBlockNonZero(const uint8_t* ptr, size_t len) {
@@ -936,6 +988,23 @@ SnapshotResult D10ApMachine::saveSnapshot(const std::string& snapshotPath) {
     SnapshotFileHeader hdr{};
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
+        {
+            std::lock_guard<std::mutex> aesLock(aesMutex_);
+            hdr.aesBase = aesBase_;
+            hdr.aesSize = aesSize_;
+            hdr.aesIrq = aesIrq_;
+            hdr.aes = aes_;
+        }
+        hdr.sepBase = sepBase_;
+        hdr.sepRxIrq = sepRxIrq_;
+        hdr.sepRom = sepRom_;
+        hdr.videoConsole = videoConsole_ ? 1U : 0U;
+        hdr.guestTicks = guestCounterTicks();
+        hdr.slowBoot = slowBootEnd_.load() == UINT64_MAX;
+        hdr.cntpCtl = vcpu0Snapshot_.cntpCtlEl0;
+        hdr.cntpCval = vcpu0Snapshot_.cntpCvalEl0;
+        hdr.cntvCtl = vcpu0Snapshot_.cntvCtlEl0;
+        hdr.cntvCval = vcpu0Snapshot_.cntvCvalEl0;
         hdr.ramSizeBytes = guestRamSize_;
         hdr.fbOffset = activeFbOff;
         hdr.insnCount = insnCount_.load();
@@ -953,6 +1022,17 @@ SnapshotResult D10ApMachine::saveSnapshot(const std::string& snapshotPath) {
         hdr.blockCount = static_cast<uint32_t>(activeIndices.size());
         std::memcpy(hdr.cpuX, vcpu0Snapshot_.x.data(), sizeof(hdr.cpuX));
         hdr.cpuSp = vcpu0Snapshot_.sp;
+        hdr.mode = vcpu0Snapshot_.exceptionMode();
+        hdr.daif = vcpu0Snapshot_.daif;
+        hdr.spEl0 = vcpu0Snapshot_.spEl0;
+        hdr.spsrEl1 = vcpu0Snapshot_.spsrEl1;
+        hdr.elrEl1 = vcpu0Snapshot_.elrEl1;
+        hdr.esrEl1 = vcpu0Snapshot_.esrEl1;
+        hdr.farEl1 = vcpu0Snapshot_.farEl1;
+        hdr.tpidrEl0 = vcpu0Snapshot_.tpidrEl0;
+        hdr.tpidrRoEl0 = vcpu0Snapshot_.tpidrRoEl0;
+        hdr.tpidrEl1 = vcpu0Snapshot_.tpidrEl1;
+
         hdr.cpuPc = vcpu0Snapshot_.pc;
         hdr.cpuNzcv = vcpu0Snapshot_.nzcv;
         hdr.cpuHalted = vcpu0Snapshot_.halted ? 1U : 0U;
@@ -1020,9 +1100,26 @@ SnapshotResult D10ApMachine::loadSnapshot(const std::string& snapshotPath, const
     }
 
     SnapshotFileHeader hdr{};
-    in.read(reinterpret_cast<char*>(&hdr), sizeof(hdr));
+    constexpr size_t v3Size = offsetof(SnapshotFileHeader, guestTicks);
+    in.read(reinterpret_cast<char*>(&hdr), v3Size);
+    constexpr size_t v4Size = offsetof(SnapshotFileHeader, aesBase);
+    const size_t headerBytes = (hdr.version == 3U) ? v3Size :
+                               (hdr.version == 4U) ? v4Size :
+                               (hdr.version == 5U) ? offsetof(SnapshotFileHeader, mode) :
+                               (hdr.version == 6U) ? offsetof(SnapshotFileHeader, sepBase) : sizeof(hdr);
+    if (in.good() && headerBytes > v3Size) {
+        in.read(reinterpret_cast<char*>(&hdr) + v3Size, headerBytes - v3Size);
+    }
     if (!in.good() || hdr.magic != kSnapshotMagic ||
-        hdr.version != kSnapshotVersion ||
+        hdr.version < 3U || hdr.version > kSnapshotVersion ||
+        (hdr.mode != 0 && hdr.mode != 4 && hdr.mode != 5) || (hdr.daif & ~0x3C0ULL) ||
+        hdr.aes.fifoUsed > hdr.aes.fifo.size() || hdr.aesIrq >= 256U ||
+        (hdr.aesSize != 0 && (hdr.aesBase < kD10ApSocMmioBase ||
+         hdr.aesBase >= kD10ApSocMmioEnd || hdr.aesSize > kD10ApSocMmioEnd - hdr.aesBase)) ||
+        !hdr.sepRom.valid() ||
+        (hdr.sepBase != 0 && (hdr.sepBase < kD10ApSocMmioBase ||
+         hdr.sepBase > kD10ApSocMmioEnd - 0x4040 || hdr.sepRxIrq == 0 || hdr.sepRxIrq >= 256)) ||
+        hdr.videoConsole > 1U || hdr.slowBoot > 1U || hdr.guestTicks > UINT64_MAX / 2U ||
         hdr.ramSizeBytes != kVmMaxGuestRamBytes ||
         hdr.blockCount > (kVmMaxGuestRamBytes / kSnapshotBlockSize)) {
         res.messageVi = "Tệp snapshot.vm cũ hoặc không tương thích phiên bản D10AP hiện tại";
@@ -1045,7 +1142,7 @@ SnapshotResult D10ApMachine::loadSnapshot(const std::string& snapshotPath, const
     uint8_t* stagedRam = static_cast<uint8_t*>(mapped);
     std::vector<uint8_t> stagedDirty(targetRamSize / kSnapshotBlockSize, 0U);
 
-    uint64_t bytesRead = sizeof(hdr);
+    uint64_t bytesRead = headerBytes;
     for (uint32_t i = 0; i < hdr.blockCount; ++i) {
         uint32_t blkIdx = 0;
         in.read(reinterpret_cast<char*>(&blkIdx), sizeof(blkIdx));
@@ -1093,6 +1190,10 @@ SnapshotResult D10ApMachine::loadSnapshot(const std::string& snapshotPath, const
         guestOwnsFramebuffer_.store(hdr.guestOwnsFramebuffer != 0U);
         guestFbWrites_.store(hdr.guestFbWrites);
         reduceShaderLoad_.store(cfg.reduceShaderLoad);
+        hostCounterStart_ = monotonicCounterTicks();
+        guestCounterStart_ = hdr.version == 3U ? hostCounterStart_ : hdr.guestTicks;
+        videoConsole_ = hdr.videoConsole != 0;
+        slowBootEnd_.store(hdr.slowBoot ? UINT64_MAX : hostCounterStart_);
         restoredUptimeOffsetMs_ = hdr.uptimeMs;
         bootStartSteadyMs_ = steadyNowMs();
 
@@ -1105,9 +1206,25 @@ SnapshotResult D10ApMachine::loadSnapshot(const std::string& snapshotPath, const
 
         std::memcpy(vcpu0Snapshot_.x.data(), hdr.cpuX, sizeof(hdr.cpuX));
         vcpu0Snapshot_.sp = hdr.cpuSp;
+        vcpu0Snapshot_.userMode = hdr.mode == 0;
+        vcpu0Snapshot_.spSel = hdr.mode & 1U;
+        vcpu0Snapshot_.daif = hdr.daif;
+        vcpu0Snapshot_.spEl0 = hdr.spEl0;
+        vcpu0Snapshot_.spsrEl1 = hdr.spsrEl1;
+        vcpu0Snapshot_.elrEl1 = hdr.elrEl1;
+        vcpu0Snapshot_.esrEl1 = hdr.esrEl1;
+        vcpu0Snapshot_.farEl1 = hdr.farEl1;
+        vcpu0Snapshot_.tpidrEl0 = hdr.tpidrEl0;
+        vcpu0Snapshot_.tpidrRoEl0 = hdr.tpidrRoEl0;
+        vcpu0Snapshot_.tpidrEl1 = hdr.tpidrEl1;
+
         vcpu0Snapshot_.pc = hdr.cpuPc;
         vcpu0Snapshot_.nzcv = hdr.cpuNzcv;
         vcpu0Snapshot_.halted = (hdr.cpuHalted != 0U);
+        vcpu0Snapshot_.cntpCtlEl0 = hdr.cntpCtl;
+        vcpu0Snapshot_.cntpCvalEl0 = hdr.cntpCval;
+        vcpu0Snapshot_.cntvCtlEl0 = hdr.cntvCtl;
+        vcpu0Snapshot_.cntvCvalEl0 = hdr.cntvCval;
         vcpu0Snapshot_.ttbr0El1 = hdr.cpuTtbr0;
         vcpu0Snapshot_.ttbr1El1 = hdr.cpuTtbr1;
         vcpu0Snapshot_.tcrEl1 = hdr.cpuTcr;
@@ -1118,6 +1235,11 @@ SnapshotResult D10ApMachine::loadSnapshot(const std::string& snapshotPath, const
         aic_.irqMask.fill(0xFFFFFFFFU);
         std::memcpy(aic_.irqPending.data(), hdr.aicPending, sizeof(hdr.aicPending));
         std::memcpy(aic_.irqMask.data(), hdr.aicMask, sizeof(hdr.aicMask));
+        sepBase_ = hdr.sepBase;
+        sepRxIrq_ = hdr.sepRxIrq;
+        sepRom_ = hdr.sepRom;
+        sepMissingBackendLogged_ = false;
+        syncSepRxIrqLocked();
         aic_.targetCpu.fill(1U);
         aic_.numExtInts = 256U;
         aicHasPending_.store(recomputeAicPendingLocked(), std::memory_order_release);
@@ -1129,7 +1251,15 @@ SnapshotResult D10ApMachine::loadSnapshot(const std::string& snapshotPath, const
         aicRegs_.sizeBytes = kD10ApAicSize;
     }
 
+    {
+        std::lock_guard<std::mutex> lock(aesMutex_);
+        aes_ = hdr.aes;
+        aesBase_ = hdr.aesBase;
+        aesSize_ = hdr.aesSize;
+        aesIrq_ = hdr.aesIrq;
+    }
     openStorageBackingFiles();
+    initAesUid();
     initHardwareFromDt();
     paravirtStubs_.reset(cfg.dummyStubsEnabled, cfg.hostWifiSlirp);
     if (loadedKernel_.hasPmgrNode && loadedKernel_.pmgrRegPhys != 0ULL) {
@@ -1218,6 +1348,22 @@ bool D10ApMachine::copyGuestFramebuffer(std::vector<uint8_t>& outRgba) {
     return true;
 }
 
+void D10ApMachine::noteFramebufferWrite(uint64_t offset) {
+    guestFbWrites_.fetch_add(1, std::memory_order_relaxed);
+    if (!guestOwnsFramebuffer_.load() && !guestOwnsFramebuffer_.exchange(true)) {
+        char msg[128];
+        std::snprintf(msg, sizeof(msg), "[Metal2GLES] Guest iOS wrote first pixel to Linear FB (0x%llx)",
+                      static_cast<unsigned long long>(kGuestDramBase + offset));
+        DualLogger::instance().log(LogStream::Metal2Gles, msg);
+    }
+    // XNU clears the initial scanout and draws a cursor long before userspace.
+    if (videoConsole_ && offset == 0x50000000ULL) return;
+    if (!springBoardReady_.load() && !springBoardReady_.exchange(true)) {
+        if (slowBootEnd_.load() == UINT64_MAX) slowBootEnd_.store(monotonicCounterTicks());
+        watchdog_.setSpringBoardPhase(true);
+    }
+}
+
 void D10ApMachine::notifyGpuFramePresented() {
     gpuFramesPresented_.fetch_add(1);
     if (guestOwnsFramebuffer_.load()) {
@@ -1292,7 +1438,7 @@ VmRuntimeStatus D10ApMachine::status() const {
 
 bool D10ApMachine::walkPageTablesEx(uint64_t va, uint64_t ttbr, uint64_t tsz, uint32_t tgCode,
                                     bool isHighVa, bool epd, bool tbi,
-                                    uint64_t& outPa, uint32_t& outFsc) const {
+                                    uint64_t& outPa, uint32_t& outFsc, uint32_t* writeFault) const {
     outFsc = 0x04U; // Translation fault, level 0
     if (guestRam_ == nullptr || epd || ttbr == 0ULL) return false;
 
@@ -1365,6 +1511,12 @@ bool D10ApMachine::walkPageTablesEx(uint64_t va, uint64_t ttbr, uint64_t tsz, ui
         }
 
         const uint64_t descType = desc & 3ULL;
+        // TTBR0 pages may be shared until XNU handles the first write
+        // (copy-on-write). Preserve the leaf level for the abort syndrome.
+        if (writeFault && !isHighVa && (desc & (1ULL << 7)) &&
+            (lvl == 3 || descType == 1ULL)) {
+            *writeFault = 0x0CU + static_cast<uint32_t>(lvl);
+        }
         if (lvl == 3) {
             if (descType != 3ULL) {
                 outFsc = 0x07U;
@@ -1501,7 +1653,7 @@ void D10ApMachine::invalidateExclusiveOnWrite(uint64_t paddr, size_t sizeBytes, 
 }
 
 bool D10ApMachine::translateWithTlb(uint64_t addr, Arm64VcpuState& cpu,
-                                    uint64_t& outPa, uint8_t*& outHostPtr, uint32_t& outFsc) const {
+                                    uint64_t& outPa, uint8_t*& outHostPtr, uint32_t& outFsc, bool write) const {
     outFsc = 0U;
     if ((cpu.sctlrEl1 & 1ULL) == 0ULL) {
         uint64_t pa = addr;
@@ -1527,6 +1679,10 @@ bool D10ApMachine::translateWithTlb(uint64_t addr, Arm64VcpuState& cpu,
         SwTlbEntry& e = cpu.tlb->entries[vaPage & (SwTlbCache::kEntries - 1U)];
         if (e.epoch == cpu.tlbEpoch && e.vaPage == vaPage) {
             const uint64_t pageOff = addr & 0xFFFULL;
+            if (write && e.writeFault) {
+                outFsc = e.writeFault;
+                return false;
+            }
             outPa = e.paPage | pageOff;
             outHostPtr = (e.hostPtr != nullptr) ? (e.hostPtr + pageOff) : nullptr;
             return true;
@@ -1546,15 +1702,20 @@ bool D10ApMachine::translateWithTlb(uint64_t addr, Arm64VcpuState& cpu,
         ? (((cpu.tcrEl1 >> 38) & 1ULL) != 0ULL)
         : (((cpu.tcrEl1 >> 37) & 1ULL) != 0ULL);
 
+    uint32_t writeFault = 0;
     uint64_t walkedPa = 0ULL;
     uint32_t fsc = 0x04U;
-    if (!walkPageTablesEx(addr, ttbr, tsz, tgCode, highVa, epd, tbi, walkedPa, fsc)) {
+    if (!walkPageTablesEx(addr, ttbr, tsz, tgCode, highVa, epd, tbi, walkedPa, fsc, &writeFault)) {
         outFsc = fsc;
         outPa = 0ULL;
         outHostPtr = nullptr;
         return false;
     }
 
+    if (write && writeFault) {
+        outFsc = writeFault;
+        return false;
+    }
     const uint64_t paPage = walkedPa & ~0xFFFULL;
     uint8_t* pageHostPtr = nullptr;
     if (guestRam_ != nullptr && paPage >= kGuestDramBase &&
@@ -1567,7 +1728,7 @@ bool D10ApMachine::translateWithTlb(uint64_t addr, Arm64VcpuState& cpu,
             vaPage,
             cpu.tlbEpoch,
             paPage,
-            pageHostPtr
+            pageHostPtr, writeFault
         };
     }
 
@@ -1595,6 +1756,15 @@ void D10ApMachine::raiseAicIrq(uint32_t irqNum) {
         aic_.irqPending[word] |= (1U << bit);
         aicHasPending_.store(true, std::memory_order_release);
     }
+}
+
+void D10ApMachine::syncSepRxIrqLocked() {
+    if (!sepBase_) return;
+    const uint32_t irqBit = 1U << (sepRxIrq_ % 32U);
+    auto& pending = aic_.irqPending[sepRxIrq_ / 32U];
+    if (sepRom_.irqAsserted()) pending |= irqBit;
+    else pending &= ~irqBit;
+    aicHasPending_.store(recomputeAicPendingLocked(), std::memory_order_release);
 }
 
 bool D10ApMachine::hasPendingAicIrq() const {
@@ -1662,7 +1832,8 @@ bool D10ApMachine::resolveHostPathInSandbox(const std::string& relPath, std::str
     return true;
 }
 
-void D10ApMachine::openStorageBackingFiles() {
+uint32_t D10ApMachine::openStorageBackingFiles() {
+    uint32_t apfsRootPartition = 0U;
     if (rootfsFd_ >= 0) {
         ::close(rootfsFd_);
         rootfsFd_ = -1;
@@ -1676,6 +1847,7 @@ void D10ApMachine::openStorageBackingFiles() {
         gptTail_.clear();
         segs_.clear();
         lbaShift_ = 9U;
+        gptSummary_.clear();
     }
 
     const RootfsCandidateInfo rootfsCand = discoverBestRootfsCandidate(config_.sandboxRoot, config_.rootfsPath);
@@ -1690,14 +1862,14 @@ void D10ApMachine::openStorageBackingFiles() {
                 {
                     std::lock_guard<std::mutex> ioLock(ioMutex_);
                     lbaShift_ = detectedShift;
-                    build4kGptViewLocked(); // no-op unless an HFS+ volume sits in a raw or 512-byte image
+                    apfsRootPartition = build4kGptViewLocked();
                 }
                 DualLogger::instance().log(
                     LogStream::UartKernel,
                     "[D10AP_STORAGE] RootFS attached: path=" + rootfsCand.path +
                     " bytes=" + std::to_string(rootfsBytes_) +
                     " format=" + rootfsCand.format +
-                    " lbaSize=" + std::to_string(1U << detectedShift) +
+                    " sourceLbaSize=" + std::to_string(1U << detectedShift) +
                     " cow=RO-overlay");
             } else {
                 ::close(fd);
@@ -1741,6 +1913,7 @@ void D10ApMachine::openStorageBackingFiles() {
             }
         }
     }
+    return apfsRootPartition;
 }
 
 void D10ApMachine::initHardwareFromDt() {
@@ -1850,7 +2023,10 @@ void D10ApMachine::initHardwareFromDt() {
         dr.sizeBytes = std::max<uint64_t>(r.sizeBytes, 0x1000ULL);
         disp0State_.regions.push_back(std::move(dr));
     }
-    disp0State_.interrupts = loadedKernel_.disp0Interrupts;
+    // Only the primary interrupt carries scanout events. Other sources
+    // (including errors) must not fire on every frame.
+    if (!loadedKernel_.disp0Interrupts.empty())
+        disp0State_.interrupts.push_back(loadedKernel_.disp0Interrupts.front());
     if (loadedKernel_.disp0Width >= 320U && loadedKernel_.disp0Width <= 2048U) {
         disp0State_.width = loadedKernel_.disp0Width;
     }
@@ -1883,16 +2059,71 @@ void D10ApMachine::initHardwareFromDt() {
         " lbaSize=" + std::to_string(1U << lbaShift_) + (gptSummary_.empty() ? std::string() : " view4k[" + gptSummary_ + "]"));
 }
 
-// AppleEmbeddedNVMeController only accepts 4096-byte sectors (0x6b4d428), while iOS images are raw HFS+
-// or 512-byte GPT. Present GPT{Apple_HFS = that volume} with 4K sectors; the image is not modified.
+// AppleEmbeddedNVMeController expects 4 KiB sectors. Wrap raw volumes and
+// translate 512-byte GPT images without changing the backing file.
 namespace {
 // DT /arm-io/apcie/pci-bridge0/s3e `namespaces`: (nsid, type, blocks); nsid 1 = rootfs (blocks 0 = rest of disk).
 constexpr uint8_t kS3eNsType[7] = {1U, 2U, 3U, 4U, 5U, 6U, 8U};
 constexpr uint64_t kS3eNsBlocks[7] = {0U, 2048U, 32U, 2U, 2U, 1U, 256U};
 }  // namespace
 
-void D10ApMachine::build4kGptViewLocked() {
-    gptHead_.clear(); gptTail_.clear(); segs_.clear(); viewTailStart_ = 0ULL; gptSummary_.clear();
+// Only the 15G77 D10 restore layout has this exact APFS leaf and fstab.
+// Repack its inline decmpfs record in the RAM overlay; never edit the DMG.
+static bool prepareRestoreFstab(std::array<uint8_t, 4096>& leaf) {
+    constexpr uint64_t mod = 0xffffffffULL;
+    auto checksum = [&]() {
+        uint64_t a = 0, b = 0;
+        for (size_t i = 8; i < leaf.size(); i += 4) {
+            uint32_t word;
+            std::memcpy(&word, leaf.data() + i, 4);
+            a += word;
+            b += a;
+        }
+        const auto low = mod - (a + b) % mod;
+        return low | ((mod - (a + low) % mod) << 32);
+    };
+    uint64_t stored;
+    std::memcpy(&stored, leaf.data(), 8);
+    if (stored != 0x9a94a58f2f2646ccULL || checksum() != stored ||
+        std::memcmp(leaf.data() + 0x3ad, "com.apple.decmpfs", 17) != 0) return false;
+
+    // zlib.compress(..., 9) for:
+    // /dev/disk0s1s1 / apfs ro 0 1
+    // /dev/disk0s2 /private/var hfs rw,nosuid,nodev 0 2
+    constexpr uint8_t compressed[] = {
+        0x78, 0xda, 0xd3, 0x4f, 0x49, 0x2d, 0xd3, 0x4f, 0xc9, 0x2c, 0xce, 0x36,
+        0x28, 0x36, 0x2c, 0x36, 0x54, 0xd0, 0x57, 0x48, 0x2c, 0x48, 0x2b, 0x56,
+        0x28, 0xca, 0x57, 0x30, 0x50, 0x30, 0xe4, 0xd2, 0x47, 0x48, 0x1a, 0x29,
+        0xe8, 0x17, 0x14, 0x65, 0x96, 0x25, 0x96, 0xa4, 0xea, 0x97, 0x25, 0x16,
+        0x29, 0x64, 0x80, 0x14, 0x95, 0xeb, 0xe4, 0xe5, 0x17, 0x97, 0x66, 0xa6,
+        0x0, 0x29, 0xa0, 0x42, 0xa0, 0xe, 0x23, 0x2e, 0x0, 0xf5, 0x1d, 0x19,
+        0x81,
+    };
+    // The compressed record grows from 68 to 73 bytes. The leaf has
+    // 28 bytes of free space immediately before the packed values.
+    static_assert(sizeof(compressed) == 73);
+    constexpr size_t value = 4096 - 1175;
+    std::memmove(leaf.data() + 1034, leaf.data() + 1039, value - 1039);
+    leaf[46] -= 5;
+    for (size_t slot = 23; slot < 28; ++slot) {
+        auto* entry = leaf.data() + 56 + slot * 8;
+        uint16_t off;
+        std::memcpy(&off, entry + 4, 2);
+        off += 5;
+        std::memcpy(entry + 4, &off, 2);
+        if (slot == 23) entry[6] += 5;
+    }
+    auto* attr = leaf.data() + value - 5;
+    std::memmove(attr, attr + 5, 20);
+    attr[2] = 16 + sizeof(compressed);
+    attr[12] = 79; // decompressed size
+    std::memcpy(attr + 20, compressed, sizeof(compressed));
+    stored = checksum();
+    std::memcpy(leaf.data(), &stored, 8);
+    return true;
+}
+
+uint32_t D10ApMachine::build4kGptViewLocked() {
     auto le = [](const uint8_t* p, int n) { uint64_t v = 0; while (n-- > 0) v = (v << 8) | p[n]; return v; };
     auto put = [](uint8_t* p, uint64_t v, int n) { for (int i = 0; i < n; ++i) p[i] = static_cast<uint8_t>(v >> (8 * i)); };
     // On-disk (mixed-endian) type GUIDs.
@@ -1900,30 +2131,81 @@ void D10ApMachine::build4kGptViewLocked() {
     static constexpr uint8_t kApfs[16] = {0xEF,0x57,0x34,0x7C,0x00,0x00,0xAA,0x11,0xAA,0x11,0x00,0x30,0x65,0x43,0xEC,0xAC};
     struct Src { uint8_t ent[128]; uint64_t fileOff, bytes; };
     std::vector<Src> src;
+    constexpr uint64_t fstabBlock = 0xb955e000ULL;
+    std::array<uint8_t, 4096> leaf{};
+    bool restoreData = false;
+    const uint64_t sectorBytes = 1ULL << lbaShift_;
+    const uint64_t diskSectors = rootfsBytes_ / sectorBytes;
+    uint32_t apfsRootPartition = 0U;
+    bool ambiguousRoot = false;
+    auto selectRoot = [&](const Src& partition, uint32_t number) {
+        if (std::memcmp(partition.ent, kHfs, 16) == 0) {
+            ambiguousRoot = true; // preserve XNU's existing HFS matching
+        } else if (std::memcmp(partition.ent, kApfs, 16) == 0) {
+            char magic[4]{};
+            if (partition.bytes >= 36U &&
+                ::pread(rootfsFd_, magic, sizeof(magic), static_cast<off_t>(partition.fileOff + 32U)) == 4 &&
+                std::memcmp(magic, "NXSB", 4) == 0) {
+                ambiguousRoot |= apfsRootPartition != 0U;
+                apfsRootPartition = number;
+            }
+        }
+    };
     uint8_t hdr[92] = {};
-    const bool isGpt = ::pread(rootfsFd_, hdr, sizeof(hdr), 512) == static_cast<ssize_t>(sizeof(hdr)) && std::memcmp(hdr, "EFI PART", 8) == 0;
+    const bool isGpt = ::pread(rootfsFd_, hdr, sizeof(hdr), static_cast<off_t>(sectorBytes)) ==
+        static_cast<ssize_t>(sizeof(hdr)) && std::memcmp(hdr, "EFI PART", 8) == 0;
     if (isGpt) {
         const uint64_t entLba = le(hdr + 72, 8), count = std::min<uint64_t>(le(hdr + 80, 4), 128U), esz = le(hdr + 84, 4);
-        for (uint64_t i = 0; i < count && esz >= 128U; ++i) {
+        if (entLba >= diskSectors || esz < 128U ||
+            count * esz > rootfsBytes_ - entLba * sectorBytes) return 0U;
+        for (uint32_t i = 0; i < count; ++i) {
             Src s{};
-            if (::pread(rootfsFd_, s.ent, sizeof(s.ent), static_cast<off_t>(entLba * 512U + i * esz)) != static_cast<ssize_t>(sizeof(s.ent))) return;
-            bool empty = true;
-            for (int k = 0; k < 16; ++k) empty = empty && s.ent[k] == 0U;
+            if (::pread(rootfsFd_, s.ent, sizeof(s.ent), static_cast<off_t>(entLba * sectorBytes + i * esz)) !=
+                static_cast<ssize_t>(sizeof(s.ent))) return 0U;
+            const bool empty = std::all_of(s.ent, s.ent + 16, [](uint8_t b) { return b == 0U; });
             const uint64_t first = le(s.ent + 32, 8), last = le(s.ent + 40, 8);
-            if (empty || last < first || (last + 1U) * 512U > rootfsBytes_) continue;
-            s.fileOff = first * 512U; s.bytes = (last - first + 1U) * 512U;
+            if (empty || last < first || last >= diskSectors) continue;
+            s.fileOff = first * sectorBytes;
+            s.bytes = (last - first + 1U) * sectorBytes;
             src.push_back(s);
+            // The translated table compacts unused entries; a native 4K GPT keeps its slot numbers.
+            selectRoot(s, lbaShift_ == 12U ? i + 1U : static_cast<uint32_t>(src.size()));
+        }
+        if (lbaShift_ == 12U) return ambiguousRoot ? 0U : apfsRootPartition;
+
+        // The restore DMG wraps the system container with a desktop EFI
+        // partition. iOS checks disk0s1 at startup, so expose the container
+        // there on the virtual NAND. Keep the original file offsets.
+        static constexpr uint8_t kEfi[16] = {
+            0x28,0x73,0x2A,0xC1,0x1F,0xF8,0xD2,0x11,0xBA,0x4B,0x00,0xA0,0xC9,0x3E,0xC9,0x3B};
+        if (src.size() == 2 && apfsRootPartition == 2 && !ambiguousRoot &&
+            std::memcmp(src.front().ent, kEfi, sizeof(kEfi)) == 0) {
+            if (src[1].fileOff == 409640ULL * 512 && src[1].bytes == 7697192ULL * 512 &&
+                ::pread(rootfsFd_, leaf.data(), leaf.size(), fstabBlock) == sizeof(leaf) &&
+                prepareRestoreFstab(leaf)) {
+                restoreData = true;
+                Src data{};
+                std::memcpy(data.ent, kHfs, 16);
+                std::memcpy(data.ent + 16, src[0].ent + 16, 16);
+                data.bytes = 1ULL << 30;
+                src.push_back(data);
+            }
+            src.erase(src.begin());
+            apfsRootPartition = 1U;
         }
     } else {
         char sig[2] = {}, nx[4] = {};
         Src s{};
-        if (::pread(rootfsFd_, sig, 2, 1024) == 2 && sig[0] == 'H' && (sig[1] == '+' || sig[1] == 'X')) std::memcpy(s.ent, kHfs, 16);
-        else if (::pread(rootfsFd_, nx, 4, 32) == 4 && std::memcmp(nx, "NXSB", 4) == 0) std::memcpy(s.ent, kApfs, 16);
-        else return;
+        if (::pread(rootfsFd_, nx, 4, 32) == 4 && std::memcmp(nx, "NXSB", 4) == 0) {
+            std::memcpy(s.ent, kApfs, 16);
+            apfsRootPartition = 1U;
+        } else if (::pread(rootfsFd_, sig, 2, 1024) == 2 && sig[0] == 'H' && (sig[1] == '+' || sig[1] == 'X')) {
+            std::memcpy(s.ent, kHfs, 16);
+        } else return 0U;
         s.ent[16] = 1U; s.fileOff = 0ULL; s.bytes = rootfsBytes_;
         src.push_back(s);
     }
-    if (src.empty()) return;
+    if (src.empty()) return 0U;
     constexpr uint64_t kS = 4096U, kFirst = 8U;
     std::vector<uint8_t> ents(4U * kS, 0);
     uint64_t cursor = kFirst;
@@ -1933,7 +2215,21 @@ void D10ApMachine::build4kGptViewLocked() {
         uint8_t* e = ents.data() + i * 128U;
         std::memcpy(e, src[i].ent, 128U);   // type, unique GUID, attributes and name are preserved
         put(e + 32, cursor, 8); put(e + 40, cursor + lbas - 1U, 8);
-        segs_.push_back({cursor * kS, src[i].fileOff, src[i].bytes});
+        if (restoreData && i == 1) {
+            // Unmapped sectors read as zero; seed only allocated HFS+ metadata.
+            for (const auto& word : kHfsDataSeed) {
+                auto& block = cowBlocks_[cursor * 8 + word.offset / 512];
+                for (unsigned j = 0; j < 4; ++j)
+                    block[word.offset % 512 + j] = static_cast<uint8_t>(word.value >> (24 - j * 8));
+            }
+        } else {
+            segs_.push_back({cursor * kS, src[i].fileOff, src[i].bytes});
+            if (restoreData) {
+                const auto first = (cursor * kS + fstabBlock - src[i].fileOff) / 512;
+                for (size_t j = 0; j < 8; ++j)
+                    std::memcpy(cowBlocks_[first + j].data(), leaf.data() + 512 * j, 512);
+            }
+        }
         const bool hfs = std::memcmp(src[i].ent, kHfs, 16) == 0, apfs = std::memcmp(src[i].ent, kApfs, 16) == 0;
         std::snprintf(buf, sizeof(buf), "%s#%zu:%s %lluMB", gptSummary_.empty() ? "" : " ", i + 1U,
                       hfs ? "Apple_HFS" : (apfs ? "Apple_APFS" : "other"), static_cast<unsigned long long>(src[i].bytes >> 20));
@@ -1970,6 +2266,7 @@ void D10ApMachine::build4kGptViewLocked() {
     gptTail_.insert(gptTail_.end(), backup.begin(), backup.end());
     viewTailStart_ = cursor * kS;
     lbaShift_ = 12U;
+    return ambiguousRoot ? 0U : apfsRootPartition;
 }
 
 // Unmodified bytes of the guest-visible disk. [vByte, vByte+len) stays inside one 512-byte block.
@@ -1982,7 +2279,9 @@ bool D10ApMachine::readRootfsBase(uint64_t vByte, uint8_t* dst, size_t len) cons
         for (const auto& sg : segs_) if (vByte >= sg.vStart && vByte < sg.vStart + sg.bytes) { hit = &sg; break; }
         if (hit == nullptr) { std::memset(dst, 0, len); return true; }   // padding between partitions
         fileOff = hit->fileOff + (vByte - hit->vStart);
-        len = static_cast<size_t>(std::min<uint64_t>(len, hit->bytes - (vByte - hit->vStart)));
+        const auto volumeBytes = static_cast<size_t>(std::min<uint64_t>(len, hit->bytes - (vByte - hit->vStart)));
+        std::memset(dst + volumeBytes, 0, len - volumeBytes);
+        len = volumeBytes;
     }
     for (size_t done = 0U; done < len;) {
         const ssize_t n = ::pread(rootfsFd_, dst + done, len - done, static_cast<off_t>(fileOff + done));
@@ -2018,7 +2317,7 @@ bool D10ApMachine::diskReadBytes(uint64_t byteOffset, uint8_t* dst, size_t len) 
         auto it = cowBlocks_.find(blk);
         if (it != cowBlocks_.end()) {
             std::memcpy(dst + pos, it->second.data() + blkOff, chunk);
-        } else if (rootfsFd_ >= 0 && cur + chunk <= rootfsBytes_) {
+        } else if (rootfsFd_ >= 0) {
             if (!readRootfsBase(cur, dst + pos, chunk)) return false;
         } else if (!virtualDiskCache_.empty() && cur + chunk <= virtualDiskCache_.size()) {
             std::memcpy(dst + pos, virtualDiskCache_.data() + cur, chunk);
@@ -2237,6 +2536,9 @@ uint64_t D10ApMachine::translateDmaAddrLocked(uint64_t iovaOrPa, bool preferDisp
             }
         }
     }
+    // Display and PCIe IOVAs can overlap. A storage mapping is never
+    // evidence that a pipe register names a scanout surface.
+    if (preferDisp0) return iovaOrPa;
     // Pass 2: any other DART
     for (const auto& d : dartDevices_) {
         if (translateViaDartInstanceLocked(d, iovaOrPa, resolved)) {
@@ -2316,7 +2618,7 @@ void D10ApMachine::writeDartMmio(size_t dartIdx, uint64_t offset, uint64_t value
         d.regs[wOff] = wordVal;
 
         // T8010 DART: 4 TTBRs per stream at +0x40 (bit 31 valid, PA >> 12), e.g. 0x808145f8.
-        if (d.isApcie && wOff >= 0x0040ULL && wOff < 0x0080ULL) {
+        if ((d.isApcie || d.isDisp0) && wOff >= 0x0040ULL && wOff < 0x0080ULL) {
             const size_t slot = static_cast<size_t>((wOff - 0x0040ULL) / 4ULL);
             if (slot < d.streamTtbr.size()) {
                 d.streamTtbr[slot] = (wordVal & 0x80000000U) ? static_cast<uint64_t>(wordVal & 0x7FFFFFFFU) << 12 : 0ULL;
@@ -3128,7 +3430,7 @@ void D10ApMachine::processNvmeSubmissionQueueLocked(uint16_t qid, std::vector<ui
                         std::memcpy(id.data() + 64U, "1.0.0   ", 8U);
                         id[72] = 6U;
                         id[73] = 0xACU; id[74] = 0xDEU; id[75] = 0x48U;
-                        id[77] = 5U; // MDTS = 2^5 * pageSize
+                        id[77] = 8U; // MDTS: 1 MiB at 4 KiB MPSMIN for dyld cache reads.
                         putLe16(78U, 1U); // CNTLID
                         putLe32(80U, 0x00010200U); // VER 1.2
                         id[512] = 0x66U; // SQES
@@ -3499,6 +3801,12 @@ void D10ApMachine::recheckPendingDeviceIrqsAfterUnmask(const std::array<uint32_t
                 }
             }
         }
+        {
+            std::lock_guard<std::mutex> aesLock(aesMutex_);
+            if ((aes_.irqStatus & aes_.irqEnable) && isInUnmasked(aesIrq_) && aesSize_) {
+                toRaise.push_back(aesIrq_);
+            }
+        }
         if (disp0State_.vblPending) {
             for (uint32_t irq : disp0State_.interrupts) {
                 if (isInUnmasked(irq)) toRaise.push_back(irq);
@@ -3513,7 +3821,6 @@ void D10ApMachine::recheckPendingDeviceIrqsAfterUnmask(const std::array<uint32_t
 void D10ApMachine::maybeDetectDisp0SurfaceLocked(Disp0RegionState& reg, uint64_t offAligned,
                                                  uint64_t rawVal, uint8_t sizeBytes) {
     if (guestRam_ == nullptr || guestRamSize_ == 0U) return;
-    const size_t minFbBytes = static_cast<size_t>(kGuestFbWidth) * static_cast<size_t>(kGuestFbHeight) * 4U;
     const uint64_t minSafeOff = (loadedKernel_.topOfKernelPhys > kGuestDramBase)
         ? (loadedKernel_.topOfKernelPhys - kGuestDramBase)
         : 0x08000000ULL;
@@ -3527,7 +3834,7 @@ void D10ApMachine::maybeDetectDisp0SurfaceLocked(Disp0RegionState& reg, uint64_t
             static_cast<size_t>(kGuestFbWidth) * 4U,
             static_cast<size_t>(fbStrideBytes_.load(std::memory_order_relaxed)));
         const size_t needBytes = curStride * static_cast<size_t>(kGuestFbHeight);
-        if (off + needBytes > guestRamSize_ && off + minFbBytes > guestRamSize_) return false;
+        if (off >= guestRamSize_ || needBytes > guestRamSize_ - off) return false;
         if (disp0State_.lastSurfaceAddr != candidatePa) {
             disp0State_.lastSurfaceAddr = candidatePa;
             fbOffset_.store(off, std::memory_order_release);
@@ -3565,19 +3872,19 @@ void D10ApMachine::maybeDetectDisp0SurfaceLocked(Disp0RegionState& reg, uint64_t
         return;
     }
 
-    // Check DART IOVA (disp0 uses dart-disp0 IOVA < kGuestDramBase)
-    if (rawVal >= 0x4000ULL && rawVal < kGuestDramBase && (rawVal & 0xFFFULL) == 0ULL) {
-        const uint64_t translated = translateDmaAddrLocked(rawVal, true);
-        if (translated != rawVal && acceptSurfacePa(translated)) {
-            return;
+    // The linear presenter requires a contiguous mapping of the entire
+    // image. A single valid page may just be a calibration table.
+    auto acceptIova = [&](uint64_t iova) {
+        if (iova < 0x4000ULL || iova >= kGuestDramBase || (iova & 0xfffULL)) return false;
+        const uint64_t pa = translateDmaAddrLocked(iova, true);
+        if (pa == iova) return false;
+        const uint64_t bytes = static_cast<uint64_t>(fbStrideBytes_.load()) * kGuestFbHeight;
+        for (uint64_t delta = 4096; delta < bytes; delta += 4096) {
+            if (translateDmaAddrLocked(iova + delta, true) != pa + delta) return false;
         }
-    }
-    if (paired >= 0x4000ULL && paired < kGuestDramBase && (paired & 0xFFFULL) == 0ULL) {
-        const uint64_t translated = translateDmaAddrLocked(paired, true);
-        if (translated != paired && acceptSurfacePa(translated)) {
-            return;
-        }
-    }
+        return acceptSurfacePa(pa);
+    };
+    if (!acceptIova(rawVal) && paired != rawVal) acceptIova(paired);
 }
 
 uint64_t D10ApMachine::readDisp0Mmio(size_t regionIdx, uint64_t offset, uint8_t sizeBytes) {
@@ -3612,7 +3919,15 @@ void D10ApMachine::writeDisp0Mmio(size_t regionIdx, uint64_t offset, uint64_t va
     const uint64_t aligned = offset & ~0x3ULL;
 
     auto writeWord = [&](uint64_t wOff, uint32_t dw) {
-        reg.regs[wOff] = dw;
+        if (regionIdx == 0 && wOff == kPipeStatus) {
+            reg.regs[wOff] &= ~dw;
+        } else if (regionIdx == 2 && wOff == 0x8) {
+            // H7 timing control: RUN (31) drives the read-only ACTIVE
+            // bit (30). The virtual timing generator settles immediately.
+            reg.regs[wOff] = (dw & ~0x40000000U) | ((dw >> 1) & 0x40000000U);
+        } else {
+            reg.regs[wOff] = dw;
+        }
     };
 
     if (sizeBytes == 8U) {
@@ -3624,14 +3939,19 @@ void D10ApMachine::writeDisp0Mmio(size_t regionIdx, uint64_t offset, uint64_t va
             const uint32_t shift = static_cast<uint32_t>((offset & 3ULL) * 8ULL);
             const uint32_t mask = ((sizeBytes == 1U) ? 0xFFU : 0xFFFFU) << shift;
             const uint32_t cur = reg.regs.count(aligned) ? reg.regs[aligned] : 0U;
-            nextWord = (cur & ~mask) | ((nextWord << shift) & mask);
+            const bool ack = regionIdx == 0 && aligned == kPipeStatus;
+            nextWord = (ack ? 0U : (cur & ~mask)) | ((nextWord << shift) & mask);
         }
         writeWord(aligned, nextWord);
     }
-    disp0State_.vblPending = false;
-    maybeDetectDisp0SurfaceLocked(reg, aligned, value, sizeBytes);
+    if (regionIdx == 0 && (aligned == kPipeEnable || aligned == kPipeStatus)) {
+        disp0State_.vblPending = (reg.regs[kPipeStatus] & reg.regs[kPipeEnable]) != 0;
+    } else {
+        if (aligned == 0x210) disp0State_.vblPending = false;
+        maybeDetectDisp0SurfaceLocked(reg, aligned, value, sizeBytes);
+    }
 
-    if (disp0State_.mmioLogCount < 40U) {
+    if (disp0State_.mmioLogCount < 40U && !(regionIdx == 0 && aligned == kPipeStatus && value == 8U)) {
         disp0State_.mmioLogCount++;
         char buf[160];
         std::snprintf(buf, sizeof(buf),
@@ -3898,6 +4218,293 @@ void D10ApMachine::writeWdtMmio(uint64_t offset, uint64_t value, uint8_t sizeByt
     }
 }
 
+namespace {
+constexpr uint32_t kAesIrqInvalid = 1U << 2;
+constexpr uint32_t kAesIrqFlag = 1U << 5;
+
+// AES key expansion and block transform reuse the tables used by the ARMv8
+// crypto instruction interpreter above. State is column major.
+using AesBlock = std::array<uint8_t, 16>;
+using AesSchedule = std::array<uint8_t, 240>;
+
+AesSchedule expandAesKey(const uint8_t* key, size_t length) {
+    AesSchedule keys{};
+    std::copy_n(key, length, keys.begin());
+    uint8_t rcon = 1;
+    for (size_t i = length; i < 16 * (length / 4 + 7); i += 4) {
+        uint8_t t[4];
+        std::copy_n(keys.data() + i - 4, 4, t);
+        if (i % length == 0) {
+            const uint8_t first = t[0];
+            t[0] = kAesSbox[t[1]] ^ rcon;
+            t[1] = kAesSbox[t[2]];
+            t[2] = kAesSbox[t[3]];
+            t[3] = kAesSbox[first];
+            rcon = aesXtime(rcon);
+        } else if (length == 32 && i % length == 16) {
+            for (auto& v : t) v = kAesSbox[v];
+        }
+        for (size_t j = 0; j < 4; ++j) keys[i + j] = keys[i + j - length] ^ t[j];
+    }
+    return keys;
+}
+
+void transformAesBlock(AesBlock& block, const AesSchedule& keys, int rounds, bool encrypt) {
+    const auto addKey = [&](int round) {
+        for (size_t i = 0; i < block.size(); ++i) block[i] ^= keys[round * 16 + i];
+    };
+    const auto substituteAndShift = [&] {
+        const AesBlock in = block;
+        const auto& box = encrypt ? kAesSbox : kAesInvSbox;
+        const auto& shift = encrypt ? kAesShiftRows : kAesInvShiftRows;
+        for (size_t i = 0; i < block.size(); ++i) block[i] = box[in[shift[i]]];
+    };
+    const auto mixColumns = [&] {
+        for (size_t j = 0; j < block.size(); j += 4) {
+            auto* c = block.data() + j;
+            if (!encrypt) {
+                const uint8_t u = aesXtime(aesXtime(c[0] ^ c[2]));
+                const uint8_t v = aesXtime(aesXtime(c[1] ^ c[3]));
+                c[0] ^= u; c[1] ^= v; c[2] ^= u; c[3] ^= v;
+            }
+            const uint8_t t = c[0] ^ c[1] ^ c[2] ^ c[3];
+            const uint8_t first = c[0];
+            c[0] ^= t ^ aesXtime(c[0] ^ c[1]);
+            c[1] ^= t ^ aesXtime(c[1] ^ c[2]);
+            c[2] ^= t ^ aesXtime(c[2] ^ c[3]);
+            c[3] ^= t ^ aesXtime(c[3] ^ first);
+        }
+    };
+
+    addKey(encrypt ? 0 : rounds);
+    for (int i = 1; i <= rounds; ++i) {
+        substituteAndShift();
+        if (encrypt && i != rounds) mixColumns();
+        addKey(encrypt ? i : rounds - i);
+        if (!encrypt && i != rounds) mixColumns();
+    }
+}
+} // namespace
+
+void D10ApMachine::initAesUid() {
+    aesUidPresent_ = false;
+    aesUid_.fill(0);
+    if (aesSize_ == 0) return;
+
+    // The UID belongs to this virtual chip and must survive a cold reboot.
+    std::string path;
+    if (!resolveHostPathInSandbox("s8000_uid.bin", path)) return;
+
+    auto readUid = [&] {
+        const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        if (fd < 0) return false;
+        struct stat st{};
+        const bool ok = ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+                        st.st_size == static_cast<off_t>(aesUid_.size()) &&
+                        ::read(fd, aesUid_.data(), aesUid_.size()) == static_cast<ssize_t>(aesUid_.size());
+        ::close(fd);
+        return ok;
+    };
+
+    if (!readUid()) {
+        const int randomFd = ::open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+        if (randomFd >= 0) {
+            const bool gotUid = ::read(randomFd, aesUid_.data(), aesUid_.size()) ==
+                                static_cast<ssize_t>(aesUid_.size());
+            ::close(randomFd);
+            if (gotUid) {
+                const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+                if (fd >= 0) {
+                    aesUidPresent_ = ::write(fd, aesUid_.data(), aesUid_.size()) ==
+                                     static_cast<ssize_t>(aesUid_.size()) && ::fsync(fd) == 0;
+                    ::close(fd);
+                    if (!aesUidPresent_) ::unlink(path.c_str());
+                } else if (errno == EEXIST) {
+                    aesUidPresent_ = readUid();
+                }
+            }
+        }
+    } else {
+        aesUidPresent_ = true;
+    }
+
+    DualLogger::instance().log(LogStream::UartKernel, aesUidPresent_ ?
+        "[S8000_AES] Software AES engine attached with virtual UID" :
+        "[S8000_AES] Virtual UID unavailable; UID operations will fail");
+}
+
+uint64_t D10ApMachine::readAesMmio(uint64_t offset, uint8_t sizeBytes) {
+    if (sizeBytes != 4 || (offset & 3U)) return 0;
+    std::lock_guard<std::mutex> lock(aesMutex_);
+    switch (offset) {
+        // This software device needs no physical DPA seeding. Report both
+        // engines ready to accept commands, with no outstanding DMA.
+        case 0x0c: return 0x1c0;
+        case 0x18: return aes_.irqStatus;
+        case 0x1c: return aes_.irqEnable;
+        case 0x20: return aes_.watermark;
+        case 0x24: return (aes_.fifoUsed << 8) |
+                          (aes_.fifoUsed == 0 ? 2U : (aes_.fifoUsed == aes_.fifo.size() ? 4U : 0U));
+        case 0x30: return aes_.flag;
+        default: return 0;
+    }
+}
+
+void D10ApMachine::writeAesMmio(uint64_t offset, uint64_t value, uint8_t sizeBytes) {
+    if (sizeBytes != 4 || (offset & 3U)) return;
+    bool irq = false;
+    {
+        std::lock_guard<std::mutex> lock(aesMutex_);
+        const uint32_t word = static_cast<uint32_t>(value);
+        switch (offset) {
+            case 0x08:
+                if (word & 8U) aes_ = {};
+                if (word & 4U) {
+                    aes_.fifo.fill(0);
+                    aes_.fifoUsed = 0;
+                }
+                if (word & 2U) aes_.running = 0;
+                if (word & 1U) aes_.running = 1;
+                runAesFifoLocked();
+                break;
+            case 0x18: aes_.irqStatus &= ~word; break;
+            case 0x1c: aes_.irqEnable = word; break;
+            case 0x20: aes_.watermark = word; break;
+            case 0x200:
+                if (aes_.fifoUsed < aes_.fifo.size()) {
+                    aes_.fifo[aes_.fifoUsed++] = word;
+                    runAesFifoLocked();
+                } else {
+                    aes_.irqStatus |= 1U << 1;
+                }
+                break;
+            default: break;
+        }
+        irq = (aes_.irqStatus & aes_.irqEnable) != 0;
+    }
+    if (irq) raiseAicIrq(aesIrq_);
+}
+
+void D10ApMachine::runAesFifoLocked() {
+    while (aes_.running && aes_.fifoUsed != 0) {
+        const uint32_t cmd = aes_.fifo.front();
+        const uint32_t opcode = cmd >> 28;
+        const unsigned lengthCode = (cmd >> 22) & 3U;
+        unsigned words = 1;
+        switch (opcode) {
+            case 1: // Inline key words are only present for the software key selector.
+                if (((cmd >> 24) & 7U) == 0U && lengthCode < 3) words += 4 + 2 * lengthCode;
+                break;
+            case 2: words = 5; break;
+            case 5: words = 4; break;
+            case 6: words = 2; break;
+            default: break;
+        }
+        if (aes_.fifoUsed < words) return;
+        if (!runAesCommandLocked()) {
+            if (!(aes_.irqStatus & kAesIrqInvalid)) {
+                char msg[160];
+                std::snprintf(msg, sizeof(msg),
+                    "[S8000_AES] Rejected command=0x%08x address_hi=0x%08x addr0=0x%08x addr1=0x%08x",
+                    cmd, opcode == 5 ? aes_.fifo[1] : 0U,
+                    opcode == 5 ? aes_.fifo[2] : 0U, opcode == 5 ? aes_.fifo[3] : 0U);
+                DualLogger::instance().log(LogStream::UartKernel, msg);
+            }
+            aes_.irqStatus |= kAesIrqInvalid;
+        }
+        std::move(aes_.fifo.begin() + words, aes_.fifo.begin() + aes_.fifoUsed, aes_.fifo.begin());
+        aes_.fifoUsed -= words;
+        std::fill(aes_.fifo.begin() + aes_.fifoUsed, aes_.fifo.end(), 0);
+    }
+}
+
+bool D10ApMachine::runAesCommandLocked() {
+    const uint32_t cmd = aes_.fifo.front();
+    const unsigned ivSlot = (cmd >> 26) & 3U;
+    switch (cmd >> 28) {
+        case 1: {
+            auto& key = aes_.keys[(cmd >> 27) & 1U];
+            key = {};
+            const unsigned length = (cmd >> 22) & 3U;
+            const unsigned selector = (cmd >> 24) & 7U;
+            key.mode = (cmd >> 16) & 3U;
+            if (length == 3 || key.mode == 3 || (cmd & 0x002c0000U)) return false;
+            if (selector != 0 && selector != 3 && !(selector == 1 && aesUidPresent_)) return false;
+            key.length = 16 + 8 * length;
+            key.encrypt = (cmd >> 20) & 1U;
+            if (selector == 0) {
+                std::memcpy(key.bytes.data(), aes_.fifo.data() + 1, key.length);
+            } else if (selector == 1) {
+                key.bytes = aesUid_;
+            } else {
+                // A stable virtual family key for this VM's clean guest image.
+                // It is public and cannot unwrap data bound to an Apple device.
+                const char virtualGid[] = "iosvm:s8000:virtual-family-key";
+                std::memcpy(key.bytes.data(), virtualGid, std::min(sizeof(virtualGid), key.bytes.size()));
+            }
+            return true;
+        }
+        case 2:
+            std::memcpy(aes_.iv[ivSlot].data(), aes_.fifo.data() + 1, 16);
+            return true;
+        case 5:
+            return transferAesDataLocked(cmd);
+        case 6:
+            return writeGuestRamDma((static_cast<uint64_t>(cmd & 0xffU) << 32) | aes_.fifo[1],
+                                    aes_.iv[ivSlot].data(), 16);
+        case 8:
+            aes_.flag = cmd & 0xffU;
+            if (cmd & (1U << 27)) aes_.irqStatus |= kAesIrqFlag;
+            if (cmd & (1U << 26)) aes_.running = 0;
+            return true;
+        default: return false;
+    }
+}
+
+bool D10ApMachine::transferAesDataLocked(uint32_t cmd) {
+    const auto& key = aes_.keys[(cmd >> 27) & 1U];
+    auto& iv = aes_.iv[(cmd >> 25) & 3U];
+    const size_t len = cmd & 0x00ffffffU; // iOS 11 S8000 data command length
+    const uint64_t hi = aes_.fifo[1];
+    const uint64_t src = ((hi >> 16) << 32) | aes_.fifo[2];
+    const uint64_t dst = ((hi & 0xffffU) << 32) | aes_.fifo[3];
+    const auto inGuestRam = [&](uint64_t addr) {
+        return addr >= kGuestDramBase && addr - kGuestDramBase <= guestRamSize_ &&
+               len <= guestRamSize_ - (addr - kGuestDramBase);
+    };
+    if ((key.length != 16 && key.length != 24 && key.length != 32) || key.mode > 2 ||
+        len == 0 || len % 16 != 0 || !inGuestRam(src) || !inGuestRam(dst)) return false;
+    // DMA permits in-place requests; other overlaps aren't used by this driver.
+    if (src != dst && std::max(src, dst) - std::min(src, dst) < len) return false;
+
+    const auto keys = expandAesKey(key.bytes.data(), key.length);
+    const int rounds = key.length / 4 + 6;
+    for (size_t i = 0; i < len; i += 16) {
+        AesBlock block{};
+        if (!readGuestRamDma(src + i, block.data(), block.size())) return false;
+        const AesBlock input = block;
+        if (key.mode == 2) {
+            block = iv;
+            transformAesBlock(block, keys, rounds, true);
+            for (size_t j = 0; j < block.size(); ++j) block[j] ^= input[j];
+            for (size_t j = iv.size(); j > 0 && ++iv[j - 1] == 0; --j) {}
+        } else {
+            if (key.mode == 1 && key.encrypt) {
+                for (size_t j = 0; j < block.size(); ++j) block[j] ^= iv[j];
+            }
+            transformAesBlock(block, keys, rounds, key.encrypt != 0);
+            if (key.mode == 1) {
+                if (!key.encrypt) {
+                    for (size_t j = 0; j < block.size(); ++j) block[j] ^= iv[j];
+                }
+                iv = key.encrypt ? block : input;
+            }
+        }
+        if (!writeGuestRamDma(dst + i, block.data(), block.size())) return false;
+    }
+    return true;
+}
+
 void D10ApMachine::flushUartChar(char ch) {
     if (ch == '\r') return;
     if (ch == '\n') {
@@ -3931,6 +4538,16 @@ uint64_t D10ApMachine::readPhysicalAtPa(uint64_t paddr, uint8_t sizeBytes, const
         uint64_t val = 0;
         std::memcpy(&val, guestRam_ + off, sizeBytes);
         return val;
+    }
+
+    if (sepBase_ && paddr >= sepBase_ && D10ApSepRom::handles(paddr - sepBase_, sizeBytes)) {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        const auto readback = sepRom_.read(paddr - sepBase_, sizeBytes);
+        syncSepRxIrqLocked();
+        return readback;
+    }
+    if (paddr >= aesBase_ && paddr - aesBase_ < aesSize_) {
+        return readAesMmio(paddr - aesBase_, sizeBytes);
     }
 
     if (paddr >= kD10ApUart0Base && paddr < kD10ApUart0Base + kD10ApUart0Size) {
@@ -3968,7 +4585,7 @@ uint64_t D10ApMachine::readPhysicalAtPa(uint64_t paddr, uint8_t sizeBytes, const
 
     if (paddr >= kD10ApTimerBase && paddr < kD10ApTimerBase + kD10ApTimerSize) {
         const uint64_t off = paddr - kD10ApTimerBase;
-        const uint64_t ticks = monotonicCounterTicks();
+        const uint64_t ticks = guestCounterTicks();
         if ((off & 7ULL) == 4ULL && sizeBytes <= 4U) {
             return ticks >> 32;
         }
@@ -4129,17 +4746,35 @@ void D10ApMachine::writePhysicalAtPa(uint64_t paddr, uint64_t value, uint8_t siz
         const size_t fbBytes = static_cast<size_t>(fbStrideBytes_.load(std::memory_order_relaxed)) *
                                static_cast<size_t>(kGuestFbHeight);
         if (__builtin_expect(off >= activeFbOff && off < activeFbOff + fbBytes, 0)) {
-            guestFbWrites_.fetch_add(1);
-            if (!guestOwnsFramebuffer_.exchange(true)) {
-                springBoardReady_.store(true);
-                watchdog_.setSpringBoardPhase(true);
-                char msg[128];
-                std::snprintf(msg, sizeof(msg),
-                              "[Metal2GLES] Guest iOS wrote first pixel to Linear FB (0x%llx)",
-                              static_cast<unsigned long long>(kGuestDramBase + activeFbOff));
-                DualLogger::instance().log(LogStream::Metal2Gles, msg);
+            noteFramebufferWrite(activeFbOff);
+        }
+        return;
+    }
+
+    if (sepBase_ && paddr >= sepBase_ && D10ApSepRom::handles(paddr - sepBase_, sizeBytes)) {
+        uint64_t unsupported = 0;
+        bool report = false;
+        {
+            std::lock_guard<std::mutex> lock(stateMutex_);
+            const auto result = sepRom_.write(paddr - sepBase_, value, sizeBytes);
+            syncSepRxIrqLocked();
+            if (result == D10ApSepRom::WriteResult::Unsupported && !sepMissingBackendLogged_) {
+                sepMissingBackendLogged_ = true;
+                unsupported = sepRom_.lastCommand();
+                report = true;
             }
         }
+        if (report) {
+            char line[180];
+            std::snprintf(line, sizeof(line),
+                          "[SEP_ROM] unsupported request: endpoint=0x%02x opcode=0x%02x; no SEP firmware backend",
+                          D10ApSepRom::endpoint(unsupported), D10ApSepRom::opcode(unsupported));
+            DualLogger::instance().log(LogStream::UartKernel, line);
+        }
+        return;
+    }
+    if (paddr >= aesBase_ && paddr - aesBase_ < aesSize_) {
+        writeAesMmio(paddr - aesBase_, value, sizeBytes);
         return;
     }
 
@@ -4176,6 +4811,7 @@ void D10ApMachine::writePhysicalAtPa(uint64_t paddr, uint64_t value, uint8_t siz
                 const size_t w = static_cast<size_t>((off - 0x4080) / 4);
                 aic_.irqPending[w] &= ~static_cast<uint32_t>(value);
             }
+            syncSepRxIrqLocked();
             aicHasPending_.store(recomputeAicPendingLocked(), std::memory_order_release);
         }
         if (didUnmask) {
@@ -4356,6 +4992,12 @@ void D10ApMachine::reportTranslationFault(Arm64VcpuState& cpu, uint64_t faultAdd
                                           uint32_t fsc, bool& outFaultRaised, bool& outFatalStop) {
     outFaultRaised = false;
     outFatalStop = false;
+    // 15G77 dyld demand-pages the arm64 shared region before launchd
+    // prints its first line. Count this once, never ordinary kernel faults.
+    if (cpu.userMode && !isWrite && fsc == 0x07U &&
+        faultAddr >= 0x180000000ULL && faultAddr < 0x200000000ULL) {
+        watchdog_.onSharedCacheAccess();
+    }
     if (cpu.mmuFaultLogCount < 24U) {
         cpu.mmuFaultLogCount++;
         char fbuf[256];
@@ -4370,7 +5012,7 @@ void D10ApMachine::reportTranslationFault(Arm64VcpuState& cpu, uint64_t faultAdd
         DualLogger::instance().log(LogStream::UartKernel, fbuf);
     }
     if (cpu.vbarEl1 != 0ULL) {
-        const uint32_t ec = isIfetch ? 0x21U : 0x25U;
+        const uint32_t ec = (isIfetch ? 0x20U : 0x24U) + (cpu.userMode ? 0U : 1U);
         const uint32_t iss = (isIfetch ? 0U : (isWrite ? (1U << 6) : 0U)) | (fsc & 0x3FU);
         raiseSynchronousException(cpu, ec, iss, cpu.pc, faultAddr);
         outFaultRaised = true;
@@ -4436,7 +5078,7 @@ bool D10ApMachine::writePhysicalChecked(uint64_t addr, uint64_t value, uint8_t s
         for (uint8_t i = 0; i < sizeBytes; ++i) {
             uint8_t* tmpHost = nullptr;
             uint32_t fsc = 0U;
-            if (!translateWithTlb(addr + i, cpu, bytePas[i], tmpHost, fsc)) {
+            if (!translateWithTlb(addr + i, cpu, bytePas[i], tmpHost, fsc, true)) {
                 reportTranslationFault(cpu, addr + i, true, false, fsc, outFaultRaised, outFatalStop);
                 return false;
             }
@@ -4449,7 +5091,7 @@ bool D10ApMachine::writePhysicalChecked(uint64_t addr, uint64_t value, uint8_t s
     uint64_t paddr = 0ULL;
     uint8_t* hostPtr = nullptr;
     uint32_t fsc = 0U;
-    if (__builtin_expect(!translateWithTlb(addr, cpu, paddr, hostPtr, fsc), 0)) {
+    if (__builtin_expect(!translateWithTlb(addr, cpu, paddr, hostPtr, fsc, true), 0)) {
         reportTranslationFault(cpu, addr, true, false, fsc, outFaultRaised, outFatalStop);
         return false;
     }
@@ -4471,16 +5113,7 @@ bool D10ApMachine::writePhysicalChecked(uint64_t addr, uint64_t value, uint8_t s
         const size_t fbBytes = static_cast<size_t>(fbStrideBytes_.load(std::memory_order_relaxed)) *
                                static_cast<size_t>(kGuestFbHeight);
         if (__builtin_expect(off >= activeFbOff && off < activeFbOff + fbBytes, 0)) {
-            guestFbWrites_.fetch_add(1);
-            if (!guestOwnsFramebuffer_.exchange(true)) {
-                springBoardReady_.store(true);
-                watchdog_.setSpringBoardPhase(true);
-                char msg[128];
-                std::snprintf(msg, sizeof(msg),
-                              "[Metal2GLES] Guest iOS wrote first pixel to Linear FB (0x%llx)",
-                              static_cast<unsigned long long>(kGuestDramBase + activeFbOff));
-                DualLogger::instance().log(LogStream::Metal2Gles, msg);
-            }
+            noteFramebufferWrite(activeFbOff);
         }
         return true;
     }
@@ -4517,7 +5150,7 @@ bool D10ApMachine::writePhysical128Checked(uint64_t addr, uint64_t lo, uint64_t 
 void D10ApMachine::startWatchdogMonitor(bool springBoardActive) {
     watchdogLastInsns_.store(insnCount_.load(std::memory_order_relaxed), std::memory_order_relaxed);
     watchdogLastSampleMs_.store(steadyNowMs(), std::memory_order_relaxed);
-    recentUniquePcCount_.store(0U, std::memory_order_relaxed);
+    watchdogSamples_.takePeak();
     cpu0WfiSleeping_.store(false, std::memory_order_relaxed);
 
     if (!config_.watchdogAutoAbort30s) {
@@ -4562,15 +5195,16 @@ void D10ApMachine::startWatchdogMonitor(bool springBoardActive) {
             const uint64_t deltaInsns = (curInsns >= prevInsns) ? (curInsns - prevInsns) : 0ULL;
             const uint64_t deltaMs = (nowMs > prevMs) ? (nowMs - prevMs) : 1ULL;
             const double mips = static_cast<double>(deltaInsns) / (static_cast<double>(deltaMs) * 1000.0);
-            const uint32_t uniqPcs = recentUniquePcCount_.load(std::memory_order_relaxed);
+            const uint32_t uniqPcs = watchdogSamples_.takePeak();
             const bool wfi = cpu0WfiSleeping_.load(std::memory_order_relaxed);
             char noteBuf[128];
             std::snprintf(noteBuf, sizeof(noteBuf),
-                          "%.1f MIPS, %u unique PCs%s",
+                          "%.1f MIPS, peak %u unique PCs%s",
                           mips, uniqPcs, wfi ? ", WFI" : "");
             outProgressNote = noteBuf;
-            return !wfi && deltaInsns >= 4096ULL && uniqPcs > 8U;
-        });
+            return BootProgressSamples::isProgress(deltaInsns, uniqPcs);
+        },
+        kWatchdogUserspaceProgressHangMs);
 
     if (springBoardActive) {
         watchdog_.setSpringBoardPhase(true);
@@ -4616,7 +5250,17 @@ void D10ApMachine::dumpLastTraceToLogger(const char* reasonTag, const Arm64VcpuS
 }
 
 void D10ApMachine::runNetworkPollLoop() {
+    uint64_t observedWrites = 0;
     while (running_.load()) {
+        // Sample actual guest writes at the existing 16 ms display cadence.
+        // Re-presenting a stale frame must not keep a stalled boot alive.
+        if (videoConsole_ && !springBoardReady_.load()) {
+            const auto writes = guestFbWrites_.load(std::memory_order_relaxed);
+            if (writes != observedWrites) {
+                observedWrites = writes;
+                watchdog_.onVideoConsoleOutput();
+            }
+        }
         slirp_.pollHostSockets();
         std::vector<uint8_t> rxFrame;
         if (slirp_.popRxFrame(rxFrame)) {
@@ -4631,8 +5275,18 @@ void D10ApMachine::runNetworkPollLoop() {
             {
                 std::lock_guard<std::mutex> ioLock(ioMutex_);
                 if (!disp0State_.interrupts.empty()) {
+                    // Legacy linear scanout has no programmed interrupt mask.
                     disp0State_.vblPending = true;
-                    dispIrqs = disp0State_.interrupts;
+                    if (!disp0State_.regions.empty()) {
+                        auto& regs = disp0State_.regions.front().regs;
+                        const auto mask = regs.find(kPipeEnable);
+                        if (mask != regs.end()) {
+                            const uint32_t events = mask->second & kPipeFrameEvents;
+                            regs[kPipeStatus] |= events;
+                            disp0State_.vblPending = events != 0;
+                        }
+                    }
+                    if (disp0State_.vblPending) dispIrqs = disp0State_.interrupts;
                 }
             }
             for (uint32_t irq : dispIrqs) {
@@ -4745,7 +5399,7 @@ void D10ApMachine::runCpuLoop(uint32_t cpuIdx) {
             bool physTimerReady = false;
             bool virtTimerReady = false;
             if (physArmed || virtArmed) {
-                const uint64_t nowTicks = monotonicCounterTicks();
+                const uint64_t nowTicks = guestCounterTicks();
                 physTimerReady = physArmed && (nowTicks >= cpu.cntpCvalEl0);
                 virtTimerReady = virtArmed && (nowTicks >= cpu.cntvCvalEl0);
             }
@@ -4771,7 +5425,7 @@ void D10ApMachine::runCpuLoop(uint32_t cpuIdx) {
                 const bool physArmed = (cpu.cntpCtlEl0 & 3ULL) == 1ULL;
                 const bool virtArmed = (cpu.cntvCtlEl0 & 3ULL) == 1ULL;
                 if (physArmed || virtArmed) {
-                    const uint64_t nowTicks = monotonicCounterTicks();
+                    const uint64_t nowTicks = guestCounterTicks();
                     if ((physArmed && nowTicks >= cpu.cntpCvalEl0) ||
                         (virtArmed && nowTicks >= cpu.cntvCvalEl0)) {
                         raiseAsynchronousException(cpu, true);
@@ -4878,7 +5532,7 @@ void D10ApMachine::runCpuLoop(uint32_t cpuIdx) {
         if (__builtin_expect((localExecuted & 0xFFFU) == 0U, 0)) {
             insnCount_.fetch_add(4096U, std::memory_order_relaxed);
             if (cpuIdx == 0 && (localExecuted & 0xFFFFU) == 0U) {
-                recentUniquePcCount_.store(computeUniqueTracePcs(cpu), std::memory_order_relaxed);
+                watchdogSamples_.observe(computeUniqueTracePcs(cpu));
                 cpu0WfiSleeping_.store(cpu.wfiWaiting, std::memory_order_relaxed);
                 std::lock_guard<std::mutex> lock(stateMutex_);
                 vcpu0Snapshot_ = cpu;
@@ -4891,7 +5545,6 @@ void D10ApMachine::runCpuLoop(uint32_t cpuIdx) {
         countedRunning = false;
     }
     if (cpuIdx == 0) {
-        recentUniquePcCount_.store(computeUniqueTracePcs(cpu), std::memory_order_relaxed);
         {
             std::lock_guard<std::mutex> lock(stateMutex_);
             vcpu0Snapshot_ = cpu;
@@ -4931,12 +5584,13 @@ void D10ApMachine::raiseSynchronousException(Arm64VcpuState& cpu, uint32_t ec, u
     cpu.elrEl1 = trapPc;
     cpu.spsrEl1 = static_cast<uint64_t>(cpu.nzcv) |
                   static_cast<uint64_t>(cpu.daif) |
-                  (cpu.spSel & 1U) | 0x4ULL; // EL1t=0x4, EL1h=0x5
+                  cpu.exceptionMode();
     cpu.esrEl1 = (static_cast<uint64_t>(ec & 0x3FU) << 26) | (1ULL << 25) | (iss & 0x01FFFFFFULL);
     cpu.farEl1 = farAddr;
     cpu.daif = 0x3C0U;
     clearExclusiveMonitor(cpu);
-    const uint64_t vecOff = (cpu.spSel != 0U) ? 0x200ULL : 0x000ULL;
+    const uint64_t vecOff = cpu.vectorGroup();
+    cpu.userMode = false;
     cpu.spSel = 1U;
     cpu.pc = cpu.vbarEl1 + vecOff;
 }
@@ -4945,11 +5599,12 @@ void D10ApMachine::raiseAsynchronousException(Arm64VcpuState& cpu, bool isFiq) {
     cpu.elrEl1 = cpu.pc;
     cpu.spsrEl1 = static_cast<uint64_t>(cpu.nzcv) |
                   static_cast<uint64_t>(cpu.daif) |
-                  (cpu.spSel & 1U) | 0x4ULL; // EL1t=0x4, EL1h=0x5
+                  cpu.exceptionMode();
     cpu.daif = 0x3C0U;
     clearExclusiveMonitor(cpu);
-    const uint64_t spOff = (cpu.spSel != 0U) ? 0x200ULL : 0x000ULL;
+    const uint64_t spOff = cpu.vectorGroup();
     const uint64_t vecOff = spOff + (isFiq ? 0x100ULL : 0x080ULL);
+    cpu.userMode = false;
     cpu.spSel = 1U;
     cpu.pc = cpu.vbarEl1 + vecOff;
 }
@@ -4980,7 +5635,7 @@ __attribute__((always_inline)) inline bool D10ApMachine::fastWriteRamChecked(
                          cpu.tlb != nullptr, 1)) {
         const uint64_t vaPage = addr >> 12;
         const SwTlbEntry& te = cpu.tlb->entries[vaPage & (SwTlbCache::kEntries - 1U)];
-        if (__builtin_expect(te.epoch == cpu.tlbEpoch && te.vaPage == vaPage && te.hostPtr != nullptr, 1)) {
+        if (__builtin_expect(te.epoch == cpu.tlbEpoch && te.vaPage == vaPage && te.hostPtr != nullptr && !te.writeFault, 1)) {
             uint8_t* dst = te.hostPtr + (addr & 0xFFFULL);
             std::memcpy(dst, &value, sizeBytes);
             const uint64_t off = static_cast<uint64_t>(dst - guestRam_);
@@ -5011,16 +5666,7 @@ __attribute__((always_inline)) inline bool D10ApMachine::fastWriteRamChecked(
             const size_t fbBytes = static_cast<size_t>(fbStrideBytes_.load(std::memory_order_relaxed)) *
                                    static_cast<size_t>(kGuestFbHeight);
             if (__builtin_expect(off >= activeFbOff && off < activeFbOff + fbBytes, 0)) {
-                guestFbWrites_.fetch_add(1);
-                if (!guestOwnsFramebuffer_.exchange(true)) {
-                    springBoardReady_.store(true);
-                    watchdog_.setSpringBoardPhase(true);
-                    char msg[128];
-                    std::snprintf(msg, sizeof(msg),
-                                  "[Metal2GLES] Guest iOS wrote first pixel to Linear FB (0x%llx)",
-                                  static_cast<unsigned long long>(kGuestDramBase + activeFbOff));
-                    DualLogger::instance().log(LogStream::Metal2Gles, msg);
-                }
+                noteFramebufferWrite(activeFbOff);
             }
             return true;
         }
@@ -5460,6 +6106,7 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
     if (insn == 0xD69F03E0U) {
         cpu.nzcv = static_cast<uint32_t>(cpu.spsrEl1 & 0xF0000000ULL);
         cpu.daif = static_cast<uint32_t>(cpu.spsrEl1 & 0x000003C0ULL);
+        cpu.userMode = (cpu.spsrEl1 & 0xFULL) == 0;
         cpu.spSel = static_cast<uint32_t>(cpu.spsrEl1 & 1ULL);
         clearExclusiveMonitor(cpu);
         cpu.inEarlyTrapDispatch = false;
@@ -5557,7 +6204,7 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
     if ((insn & 0xFFF00000U) == 0xD5300000U) { // MRS
         const uint32_t rt = insn & 0x1FU;
         const uint32_t sysEnc = (insn >> 5) & 0x7FFFU;
-        const uint64_t nowTicks = monotonicCounterTicks();
+        const uint64_t nowTicks = guestCounterTicks();
         uint64_t val = 0;
         switch (sysEnc) {
             case encodeSysReg(3, 0, 0, 0, 0): val = kGuestMidrEl1; break;          // MIDR_EL1
@@ -5581,7 +6228,7 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
             case encodeSysReg(3, 0, 4, 0, 1): val = cpu.elrEl1; break;             // ELR_EL1
             case encodeSysReg(3, 0, 4, 1, 0): val = cpu.spEl0; break;              // SP_EL0
             case encodeSysReg(3, 0, 4, 2, 0): val = cpu.spSel; break;              // SPSel
-            case encodeSysReg(3, 0, 4, 2, 2): val = 4ULL; break;                   // CurrentEL (EL1 = 1 << 2)
+            case encodeSysReg(3, 0, 4, 2, 2): val = cpu.userMode ? 0ULL : 4ULL; break; // CurrentEL
             case encodeSysReg(3, 0, 5, 1, 0): val = cpu.afsr0El1; break;           // AFSR0_EL1
             case encodeSysReg(3, 0, 5, 1, 1): val = cpu.afsr1El1; break;           // AFSR1_EL1
             case encodeSysReg(3, 0, 5, 2, 0): val = cpu.esrEl1; break;             // ESR_EL1
@@ -5664,7 +6311,7 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
         const uint32_t rt = insn & 0x1FU;
         const uint32_t sysEnc = (insn >> 5) & 0x7FFFU;
         const uint64_t val = readReg(rt);
-        const uint64_t nowTicks = monotonicCounterTicks();
+        const uint64_t nowTicks = guestCounterTicks();
         switch (sysEnc) {
             case encodeSysReg(3, 0, 1, 0, 0): cpu.sctlrEl1 = val; invalidateTlb(cpu); break;
             case encodeSysReg(3, 0, 1, 0, 1): cpu.actlrEl1 = val; break;
@@ -5779,12 +6426,22 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
                 };
                 if (!panicStr.empty() && panicStr.find('%') != std::string::npos &&
                     cpu.x[3] >= 0xFFFF000000000000ULL) {
+                    // 15G77 passes a pointer to the va_list for this panic.
+                    // Other debugger traps can supply their arguments directly.
+                    uint64_t argsBase = cpu.x[3];
+                    uint64_t list = 0;
+                    if (panicStr.find("exit reason namespace") != std::string::npos &&
+                        readGuestU64Safe(argsBase, list) && list >= 0xFFFF000000000000ULL &&
+                        list <= UINT64_MAX - 48U) {
+                        argsBase = list;
+                    }
                     std::string fmtOut;
                     fmtOut.reserve(panicStr.size() + 128U);
                     size_t argIdx = 0U;
                     for (size_t i = 0; i < panicStr.size() && fmtOut.size() < 320U; ++i) {
                         if (panicStr[i] == '%' && i + 1U < panicStr.size() && argIdx < 6U) {
                             size_t j = i + 1U;
+                            if (panicStr.compare(j, 5, ".800s") == 0) j += 4;
                             bool isLong = false;
                             if (j < panicStr.size() && panicStr[j] == 'l') {
                                 isLong = true;
@@ -5794,7 +6451,7 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
                             if (j < panicStr.size()) {
                                 const char sp = panicStr[j];
                                 uint64_t argVal = 0ULL;
-                                const bool hasArg = readGuestU64Safe(cpu.x[3] + argIdx * 8ULL, argVal);
+                                const bool hasArg = readGuestU64Safe(argsBase + argIdx * 8ULL, argVal);
                                 if (hasArg && sp == 's') {
                                     argIdx++;
                                     std::string sub = readGuestCString(argVal, cpu);
@@ -5814,7 +6471,9 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
                                         std::snprintf(numBuf, sizeof(numBuf), "0x%llx",
                                                       static_cast<unsigned long long>((sp == 'p' || isLong) ? argVal : (argVal & 0xFFFFFFFFULL)));
                                     }
-                                    fmtOut += numBuf;
+                                    if (fmtOut.size() >= 2 && fmtOut.compare(fmtOut.size()-2, 2, "0x") == 0 &&
+                                        numBuf[0] == '0' && numBuf[1] == 'x') fmtOut += numBuf + 2;
+                                    else fmtOut += numBuf;
                                     i = j;
                                     continue;
                                 }
@@ -5909,6 +6568,15 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
             }
         }
 
+        // A confirmed init process exit is terminal. Dispatching this
+        // debugger trap would spin until the host's UART timeout.
+        if (isAppleTrap && !cpu.userMode && msgStr == "panic" &&
+            panicStr.find("initproc exited") != std::string::npos) {
+            std::lock_guard<std::mutex> lock(stateMutex_);
+            haltReason_ = lastError_ = "XNU: " + panicStr;
+            outFatalStop = true;
+            return false;
+        }
         if (cpu.vbarEl1 != 0ULL) {
             cpu.lastTrapPc = cpu.pc;
             cpu.lastTrapMsg = msgStr;
@@ -6806,7 +7474,7 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
                 uint64_t pa = 0ULL;
                 uint8_t* hostPtr = nullptr;
                 uint32_t fsc = 0U;
-                if (!translateWithTlb(addr, cpu, pa, hostPtr, fsc)) {
+                if (!translateWithTlb(addr, cpu, pa, hostPtr, fsc, true)) {
                     reportTranslationFault(cpu, addr, true, false, fsc, faultRaised, outFatalStop);
                     return faultRaised;
                 }
@@ -6873,7 +7541,7 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
                 uint64_t pa = 0ULL;
                 uint8_t* hostPtr = nullptr;
                 uint32_t fsc = 0U;
-                if (!translateWithTlb(addr, cpu, pa, hostPtr, fsc)) {
+                if (!translateWithTlb(addr, cpu, pa, hostPtr, fsc, true)) {
                     reportTranslationFault(cpu, addr, true, false, fsc, faultRaised, outFatalStop);
                     return faultRaised;
                 }
@@ -6881,7 +7549,7 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
                     uint64_t pa2 = 0ULL;
                     uint8_t* hostPtr2 = nullptr;
                     uint32_t fsc2 = 0U;
-                    if (!translateWithTlb(addr + sizeBytes, cpu, pa2, hostPtr2, fsc2)) {
+                    if (!translateWithTlb(addr + sizeBytes, cpu, pa2, hostPtr2, fsc2, true)) {
                         reportTranslationFault(cpu, addr + sizeBytes, true, false, fsc2, faultRaised, outFatalStop);
                         return faultRaised;
                     }
