@@ -1,6 +1,8 @@
 #pragma once
 
+#include "d10ap_sep_rom.h"
 #include "paravirt_stubs.h"
+#include "s8000_aes_state.h"
 #include "slirp_net.h"
 #include "touch_mapper.h"
 #include "vm_config.h"
@@ -105,6 +107,7 @@ private:
         uint64_t epoch = 0ULL;
         uint64_t paPage = 0ULL;
         uint8_t* hostPtr = nullptr;
+        uint32_t writeFault = 0;
     };
 
     struct SwTlbCache {
@@ -169,6 +172,9 @@ private:
         uint32_t nzcv = 0; // bit 31=N, 30=Z, 29=C, 28=V
         uint32_t daif = 0x3C0U;
         uint32_t spSel = 1U;
+        bool userMode = false; // EL0t and EL1t both use SP_EL0.
+        uint64_t exceptionMode() const { return userMode ? 0ULL : (4ULL | spSel); }
+        uint64_t vectorGroup() const { return userMode ? 0x400ULL : (spSel ? 0x200ULL : 0ULL); }
         uint64_t tpidrEl0 = 0;
         uint64_t tpidrRoEl0 = 0;
         uint64_t tpidrEl1 = 0;
@@ -438,11 +444,31 @@ private:
     uint64_t translateGuestAddress(uint64_t addr, const Arm64VcpuState* cpu = nullptr,
                                    bool* outFault = nullptr, uint32_t* outFsc = nullptr) const;
     bool translateWithTlb(uint64_t addr, Arm64VcpuState& cpu,
-                          uint64_t& outPa, uint8_t*& outHostPtr, uint32_t& outFsc) const;
+                          uint64_t& outPa, uint8_t*& outHostPtr, uint32_t& outFsc, bool write = false) const;
     bool walkPageTablesEx(uint64_t va, uint64_t ttbr, uint64_t tsz, uint32_t tgCode,
                           bool isHighVa, bool epd, bool tbi,
-                          uint64_t& outPa, uint32_t& outFsc) const;
+                          uint64_t& outPa, uint32_t& outFsc, uint32_t* writeFault = nullptr) const;
     bool walkPageTables(uint64_t va, uint64_t ttbr, uint64_t tsz, uint32_t tgCode, bool isHighVa, uint64_t& outPa) const;
+
+    void initAesUid();
+    uint64_t readAesMmio(uint64_t offset, uint8_t sizeBytes);
+    void writeAesMmio(uint64_t offset, uint64_t value, uint8_t sizeBytes);
+    void runAesFifoLocked();
+    bool runAesCommandLocked();
+    bool transferAesDataLocked(uint32_t cmd);
+    // The SEP ROM mailbox and its AIC line share stateMutex_.
+    void syncSepRxIrqLocked();
+    D10ApSepRom sepRom_;
+    uint64_t sepBase_ = 0;
+    uint32_t sepRxIrq_ = 0;
+    bool sepMissingBackendLogged_ = false;
+
+    uint64_t aesBase_ = 0, aesSize_ = 0;
+    uint32_t aesIrq_ = 0;
+    std::mutex aesMutex_;
+    S8000AesState aes_{};
+    std::array<uint8_t, 32> aesUid_{};
+    bool aesUidPresent_ = false;
 
     void handleUartWrite(uint64_t offset, uint32_t value);
     void flushUartChar(char ch);
@@ -451,7 +477,7 @@ private:
     bool recomputeAicPendingLocked() const;
     uint32_t popAicIrq();
     void markRamDirty(uint64_t offsetBytes, size_t lenBytes);
-    void openStorageBackingFiles();
+    uint32_t openStorageBackingFiles();
     void initHardwareFromDt();
     uint64_t diskBackingBytes() const;
     bool diskReadBytes(uint64_t byteOffset, uint8_t* dst, size_t len);
@@ -518,7 +544,7 @@ private:
     std::vector<VolSeg> segs_;
     uint64_t viewTailStart_ = 0ULL;
     std::string gptSummary_;
-    void build4kGptViewLocked();
+    uint32_t build4kGptViewLocked();
     bool nvmmuTranslateLocked(uint64_t va, uint64_t& pa) const;
     bool readRootfsBase(uint64_t vByte, uint8_t* dst, size_t len) const;
     std::unordered_map<uint64_t, std::array<uint8_t, 512>> cowBlocks_;
@@ -538,6 +564,10 @@ private:
     std::string uartLineBuf_;
     std::string guestClipboardCache_;
     uint64_t uartLinesCount_ = 0;
+    uint64_t guestCounterTicks() const;
+    uint64_t hostCounterStart_ = 0;
+    uint64_t guestCounterStart_ = 0;
+    std::atomic<uint64_t> slowBootEnd_{0};
     uint64_t bootStartSteadyMs_ = 0;
     uint64_t restoredUptimeOffsetMs_ = 0;
     uint64_t lastTouchLogMs_ = 0;
@@ -549,11 +579,13 @@ private:
     mutable std::mutex exclMonitorMutex_;
     std::atomic<uint64_t> globalExclPaGranule_{~0ULL};
     std::atomic<uint32_t> globalExclOwnerCpu_{0};
-    std::atomic<uint32_t> recentUniquePcCount_{0};
+    BootProgressSamples watchdogSamples_;
     std::atomic<bool> cpu0WfiSleeping_{false};
     std::atomic<uint64_t> watchdogLastInsns_{0};
     std::atomic<uint64_t> watchdogLastSampleMs_{0};
     std::atomic<bool> springBoardReady_{false};
+    void noteFramebufferWrite(uint64_t offset);
+    bool videoConsole_ = false;
     std::atomic<bool> guestOwnsFramebuffer_{false};
     std::atomic<bool> displayAsleep_{false};
     std::atomic<uint32_t> guestVolumePercent_{65};

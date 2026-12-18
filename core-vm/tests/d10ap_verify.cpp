@@ -5,6 +5,7 @@
 #include "vm_config.h"
 #include "xnu_loader.h"
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <chrono>
@@ -606,6 +607,26 @@ int main() {
     const auto st2 = vm.status();
     assert(st2.running);
     vm.stop();
+
+    // A v3 snapshot starts its sparse blocks straight after sourceFormat.
+    // Preserve the original ABI even as v4 adds clock and timer state.
+    constexpr size_t v3HeaderBytes = 544U;
+    {
+        std::ifstream current(snapPath, std::ios::binary);
+        std::array<char, v3HeaderBytes> header{};
+        current.read(header.data(), header.size());
+        assert(current && header[4] == 7);
+        header[4] = 3;
+        const auto legacyPath = (tempRoot / "legacy.vm").string();
+        std::ofstream legacy(legacyPath, std::ios::binary);
+        legacy.write(header.data(), header.size());
+        current.seekg(-static_cast<std::streamoff>(snapSave.dirtyBlocks) * (65536 + 4), std::ios::end);
+        legacy << current.rdbuf();
+        legacy.close();
+        const auto restored = vm.loadSnapshot(legacyPath, cfg);
+        assert(restored.ok && restored.fileBytes == fs::file_size(legacyPath));
+        vm.stop();
+    }
 
     // Verify uart_kernel.log received A-to-Z logs including OK and Kryo 280 perf log
     {
@@ -1979,6 +2000,35 @@ int main() {
             assert(!progAborted.load());
             assert(wdProg.snapshot().state == WatchdogState::BootMonitoring);
             wdProg.stop();
+        }
+
+        {
+            VmWatchdog boot;
+            std::atomic<bool> aborted{false};
+            boot.start([&](WatchdogState, const std::string&) { aborted.store(true); },
+                       40, 100, 200, 500, [](std::string&) { return true; }, 800);
+            std::this_thread::sleep_for(std::chrono::milliseconds(320));
+            boot.onSharedCacheAccess();
+            std::this_thread::sleep_for(std::chrono::milliseconds(610));
+            assert(!aborted.load()); // Past the original cap plus cache grace.
+            boot.onSharedCacheAccess();
+            std::this_thread::sleep_for(std::chrono::milliseconds(310));
+            assert(aborted.load()); // Repeated faults cannot renew it.
+            boot.stop();
+        }
+
+        {
+            // HTC trace: a short loop (8 PCs) at the end of a window
+            // with substantial execution must not hide earlier progress.
+            BootProgressSamples samples;
+            samples.observe(153);
+            samples.observe(8);
+            assert(BootProgressSamples::isProgress(5900000, samples.takePeak()));
+            samples.observe(8);
+            assert(!BootProgressSamples::isProgress(5900000, samples.takePeak()));
+            assert(!BootProgressSamples::isProgress(5900000, samples.takePeak()));
+            samples.observe(256);
+            assert(!BootProgressSamples::isProgress(0, samples.takePeak()));
         }
 
         // 2) FastDecodeCache + Inline SW-TLB benchmark modeling OSOrderedSet / OSDictionary::getObject loop
@@ -4067,11 +4117,16 @@ int main() {
             {"compatible", makeBytes("aic,t8010")},
             {"reg", makeU64Pair(0x0E100000ULL, 0x8000ULL)},
         };
+        auto dispRegs = makeU64Pair(0x07000000ULL, 0x4000ULL);
+        for (uint64_t base : {0x07004000ULL, 0x07008000ULL}) {
+            appendLe64(dispRegs, base);
+            appendLe64(dispRegs, 0x4000ULL);
+        }
         DtNode disp0NodeR;
         disp0NodeR.props = {
             {"name", makeBytes("disp0")},
             {"compatible", makeBytes("disp0,t8010")},
-            {"reg", makeU64Pair(0x07000000ULL, 0x4000ULL)},
+            {"reg", dispRegs},
             {"interrupts", makeU32(45U)},
             {"width", makeU32(750U)},
             {"height", makeU32(1334U)},
@@ -4081,7 +4136,13 @@ int main() {
             {"name", makeBytes("arm-io")},
             {"ranges", makeRangesEntry(0ULL, 0x200000000ULL, 0x20000000ULL)},
         };
-        armIoR.children = {aicNodeR, disp0NodeR};
+        DtNode displayDart;
+        displayDart.props = {
+            {"name", makeBytes("dart-disp0")},
+            {"compatible", makeBytes("dart,t8010")},
+            {"reg", makeU64Pair(0x07004000ULL, 0x4000ULL)},
+        };
+        armIoR.children = {aicNodeR, disp0NodeR, displayDart};
 
         DtNode rootR;
         rootR.props = root.props;
@@ -4111,6 +4172,17 @@ int main() {
         code.push_back(emitStrWH(2U, 20U, 0x0100U));
         code.push_back(emitStrXH(21U, 20U, 0x0200U));
 
+        // A single mapped page is too small for scanout. The display
+        // controller must keep using the linear surface programmed above.
+        emitMov64H(code, 2U, 0x806040000ULL);
+        emitMov64H(code, 3U, 0x811000003ULL);
+        code.push_back(emitStrXH(3U, 2U, 8U));
+        emitMov64H(code, 2U, 0x207004000ULL);
+        emitMov64H(code, 3U, 0x80806040ULL);
+        code.push_back(emitStrWH(3U, 2U, 0x0040U));
+        emitMov64H(code, 3U, 0x4000ULL);
+        code.push_back(emitStrWH(3U, 20U, 0x0240U));
+
         // Write BGRA pixel (0,0) = (B=0xAA, G=0x55, R=0x11, X=0x00) -> LE 0x001155AA
         emitMov64H(code, 2U, 0x001155AAULL);
         code.push_back(emitStrWH(2U, 21U, 0U));
@@ -4129,6 +4201,29 @@ int main() {
         code.push_back(emitBccH(code.size(), waitR + 4U, 2U)); // B.CS past WFI + B
         code.push_back(0xD503207FU); // WFI
         code.push_back(emitBH(code.size(), waitR));
+
+        // The H7 driver clears every latched interrupt at startup. Echoing
+        // this write back as ordinary RAM would report fatal pipe errors.
+        code.push_back(0xD50342DFU); // MSR DAIFSet, #2
+        code.push_back(emitStrWH(31U, 20U, 0x1028U));
+        emitMov64H(code, 2U, 0x1f0fffULL);
+        code.push_back(emitStrWH(2U, 20U, 0x102cU));
+        code.push_back(emitLdrWH(26U, 20U, 0x102cU));
+        code.push_back(0x7100035FU); // CMP W26, #0
+        failSites.push_back(code.size());
+        code.push_back(0U);
+
+        // H7 timing request (bit 31) drives the read-only running bit.
+        emitMov64H(code, 25U, 0x207008000ULL);
+        for (uint32_t request : {0x80000001U, 0x40000001U}) {
+            emitMov64H(code, 2U, request);
+            code.push_back(emitStrWH(2U, 25U, 8U));
+            code.push_back(emitLdrWH(26U, 25U, 8U));
+            emitMov64H(code, 27U, request >> 31 ? 0xC0000001U : 1U);
+            code.push_back(0x6B1B035FU); // CMP W26, W27
+            failSites.push_back(code.size());
+            code.push_back(0U);
+        }
 
         // Print "R0\n"
         code.push_back(0xD2800A4AU); // 'R'
@@ -4180,6 +4275,18 @@ int main() {
             std::ofstream kOut(tempRoot / "firmware" / "kernelcache.raw", std::ios::binary | std::ios::trunc);
             kOut.write(reinterpret_cast<const char*>(rMachO.data()), static_cast<std::streamsize>(rMachO.size()));
         }
+        const auto displayImage = loadXnuKernelIntoGuestRam(
+            tempRoot.string(), ram.data(), ram.size(), kGuestDramBase, false, false);
+        assert(displayImage.ok);
+        DtNode displayTree;
+        size_t cursor = 0;
+        assert(parseDt(ram.data() + (displayImage.deviceTreePhys - kGuestDramBase),
+                       displayImage.deviceTreeBytes, cursor, displayTree));
+        const auto* timing = findProp(displayTree.children.at(2).children.at(1), "display-timing-info");
+        assert(timing && timing->val.size() == 32U);
+        assert(readLe32(timing->val.data()) == kGuestFbWidth);
+        assert(readLe32(timing->val.data() + 16) == kGuestFbHeight);
+
         assert(vm.start(cfg));
         bool sawR0 = false;
         for (int i = 0; i < 120; ++i) {
@@ -4420,7 +4527,7 @@ int main() {
                 if (l.find("[D10AP_STORAGE] RootFS attached:") != std::string::npos &&
                     l.find("rootfs.img") != std::string::npos &&
                     l.find("bytes=65536") != std::string::npos &&
-                    l.find("lbaSize=512") != std::string::npos) {
+                    l.find("sourceLbaSize=512") != std::string::npos) {
                     sawAttached512 = true;
                 }
                 if (l.find("[D10AP_HW_INIT]") != std::string::npos &&
@@ -4456,6 +4563,121 @@ int main() {
             }
             assert(saw4k);
         }
+
+        // 15G77 has an EFI partition followed by an APFS container. An empty
+        // GPT slot between them is removed when building the 4K guest view.
+        const fs::path apfsRoot = tempRoot / "apfs-root.img";
+        std::vector<uint8_t> apfsDisk(64U * 1024U, 0U);
+        auto putLe = [&](size_t offset, uint64_t value, size_t bytes) {
+            for (size_t i = 0; i < bytes; ++i) apfsDisk[offset + i] = static_cast<uint8_t>(value >> (8U * i));
+        };
+        constexpr std::array<uint8_t, 16> apfsGuid = {
+            0xEF, 0x57, 0x34, 0x7C, 0x00, 0x00, 0xAA, 0x11, 0xAA, 0x11, 0x00, 0x30, 0x65, 0x43, 0xEC, 0xAC
+        };
+        std::memcpy(apfsDisk.data() + 512U, "EFI PART", 8U);
+        putLe(512U + 72U, 2U, 8U);
+        putLe(512U + 80U, 4U, 4U);
+        putLe(512U + 84U, 128U, 4U);
+        apfsDisk[1024U] = 0x28U;
+        putLe(1024U + 32U, 40U, 8U);
+        putLe(1024U + 40U, 47U, 8U);
+        const size_t apfsEntry = 1024U + 2U * 128U;
+        std::copy(apfsGuid.begin(), apfsGuid.end(), apfsDisk.begin() + apfsEntry);
+        putLe(apfsEntry + 32U, 48U, 8U);
+        putLe(apfsEntry + 40U, 111U, 8U);
+        std::memcpy(apfsDisk.data() + 48U * 512U + 32U, "NXSB", 4U);
+        {
+            std::ofstream out(apfsRoot, std::ios::binary);
+            out.write(reinterpret_cast<const char*>(apfsDisk.data()), static_cast<std::streamsize>(apfsDisk.size()));
+        }
+        // Read the backup header through disk MMIO. The generated header is
+        // beyond the end of the source file and still has to be readable.
+        std::vector<uint32_t> backupCode;
+        // A console clear is guest output, not a SpringBoard handoff.
+        emitMov64H(backupCode, 19U, kGuestDramBase + 0x50000000ULL);
+        backupCode.push_back(emitStrWH(31U, 19U, 0U));
+        emitMov64H(backupCode, 19U, kD10ApUart0Base + 0x20U);
+        emitMov64H(backupCode, 20U, kD10ApNvmeDiskBase);
+        emitMov64H(backupCode, 21U, kGuestDramBase + 0x600000ULL);
+        backupCode.push_back(emitLdrWH(0U, 20U, 0x08U)); // Number of 512-byte sectors
+        backupCode.push_back(0x51002000U); // SUB W0, W0, #8 (last 4 KiB sector)
+        backupCode.push_back(emitStrWH(0U, 20U, 0x10U));
+        emitMov64H(backupCode, 0U, 0x600000U);
+        backupCode.push_back(emitStrWH(0U, 20U, 0x18U));
+        emitMov64H(backupCode, 0U, kGuestDramBase >> 32U);
+        backupCode.push_back(emitStrWH(0U, 20U, 0x1cU));
+        emitMov64H(backupCode, 0U, 1U);
+        backupCode.push_back(emitStrWH(0U, 20U, 0x20U));
+        backupCode.push_back(emitStrWH(0U, 20U, 0x24U));
+        backupCode.push_back(emitLdrXH(0U, 21U, 0U));
+        emitMov64H(backupCode, 1U, 0x5452415020494645ULL); // "EFI PART"
+        backupCode.push_back(0xEB01001FU); // CMP X0, X1
+        const size_t skipSuccess = backupCode.size();
+        backupCode.push_back(0U);
+        for (char c : std::string("APFS-GPT-OK\n")) {
+            emitMov64H(backupCode, 0U, static_cast<uint8_t>(c));
+            backupCode.push_back(emitStrWH(0U, 19U, 0U));
+        }
+        const size_t backupWfi = backupCode.size();
+        backupCode[skipSuccess] = emitBccH(skipSuccess, backupWfi, 1U);
+        backupCode.push_back(0xD503207FU);
+        backupCode.push_back(emitBH(backupCode.size(), backupWfi));
+        const auto backupMachO = buildMiniArm64MachO(backupCode);
+        {
+            std::ofstream out(tempRoot / "firmware" / "kernelcache.raw", std::ios::binary);
+            out.write(reinterpret_cast<const char*>(backupMachO.data()), static_cast<std::streamsize>(backupMachO.size()));
+        }
+
+        VmBootConfig cfgApfs = cfg;
+        cfgApfs.verboseBoot = true;
+        cfgApfs.rootfsPath = apfsRoot.string();
+        assert(vm.start(cfgApfs));
+        bool sawBackup = false;
+        for (int i = 0; i < 40 && !sawBackup; ++i) {
+            const auto lines = DualLogger::instance().recentLines(LogStream::UartKernel, 16);
+            sawBackup = std::any_of(lines.begin(), lines.end(), [&](const std::string& l) { return endsWith(l, "] APFS-GPT-OK"); });
+            if (!sawBackup) std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+        assert(sawBackup);
+        assert(vm.status().guestOwnsFramebuffer && !vm.status().springBoardReady);
+        const auto clockSnapshot = [&]() {
+            assert(vm.saveSnapshot(snapPath).ok);
+            std::ifstream in(snapPath, std::ios::binary);
+            in.seekg(v3HeaderBytes);
+            std::array<uint64_t, 2> clock{};
+            in.read(reinterpret_cast<char*>(clock.data()), sizeof(clock));
+            assert(in && clock[1] == 1U);
+            return clock[0];
+        };
+        const auto savedTicks = clockSnapshot();
+        vm.stop();
+        assert(vm.loadSnapshot(snapPath, cfgApfs).ok);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        assert(clockSnapshot() > savedTicks);
+        vm.stop();
+        const auto apfsLogs = DualLogger::instance().recentLines(LogStream::UartKernel, 32);
+        assert(std::any_of(apfsLogs.begin(), apfsLogs.end(), [](const std::string& l) {
+            return l.find("[XNU_LOADER_DT_DIAG]") != std::string::npos &&
+                l.find("-v serial=0") != std::string::npos &&
+                l.find("rd=disk0s2s1") != std::string::npos;
+        }));
+        // Repeat with the full EFI System Partition GUID from the restore DMG.
+        const uint8_t esp[] = {0x28,0x73,0x2A,0xC1,0x1F,0xF8,0xD2,0x11,
+                               0xBA,0x4B,0x00,0xA0,0xC9,0x3E,0xC9,0x3B};
+        {
+            std::fstream disk(apfsRoot, std::ios::binary | std::ios::in | std::ios::out);
+            disk.seekp(1024);
+            disk.write(reinterpret_cast<const char*>(esp), sizeof(esp));
+            assert(disk);
+        }
+        assert(vm.start(cfgApfs));
+        vm.stop();
+        const auto restoreLogs = DualLogger::instance().recentLines(LogStream::UartKernel, 32);
+        assert(std::any_of(restoreLogs.begin(), restoreLogs.end(), [](const std::string& l) {
+            return l.find("[XNU_LOADER_DT_DIAG]") != std::string::npos &&
+                l.find("rd=disk0s1s1") != std::string::npos;
+        }));
+        fs::remove(apfsRoot, ec);
 
         // 4) parseApcieRangesProp with padded zero/IO entries alongside valid MMIO range
         {
@@ -5620,7 +5842,51 @@ int main() {
         std::cout << "Part Y D10AP 28-byte LE ranges + #msi-vectors + ECAM Bus 0/1 (106b:1003->106b:2003 cls=0x018002) + BAR0@0x620000000 OK\n";
     }
 
-    fs::remove_all(tempRoot, ec);
+    // AppleAE2MCA reset completion must not erase adjacent configuration.
+    {
+        ParavirtStubRegistry audio;
+        for (uint64_t base = 0x20A0A0000ULL; base <= 0x20A0B0000ULL; base += 0x4000ULL) {
+            assert(audio.handleMmioRead(base, 4) == 5);
+            assert(audio.handleMmioRead(base + 4, 4) == 0x00100010U);
+            audio.handleMmioWrite(base + 8, 0x8300000001ULL, 8);
+            assert(audio.handleMmioRead(base + 8, 8) == 0x8000000001ULL);
+            audio.handleMmioWrite(base + 12, 1, 4);
+            assert(audio.handleMmioRead(base + 12, 4) == 0);
+        }
+    }
+
+    // GET_STATUS is the first ROM message emitted by the real D10 guest.
+    // Exercise both access sizes, masking, clear-on-pop and the next observed
+    // command: an unimplemented BOOT_TZ0 must not produce a success reply.
+    {
+        D10ApSepRom sep;
+        using Result = D10ApSepRom::WriteResult;
+        assert(sep.read(0x4020, 4) == 0x20000);
+        sep.write(0x4020, 0x20001, 4);
+        sep.write(0x4000, 0x1000, 4);
+        assert(sep.write(0x4010, 0x201ff, 8) == Result::RomReply);
+        assert(sep.read(0x4020, 4) == 1 && !sep.irqAsserted());
+        sep.write(0x4004, 0x1000, 4);
+        assert(sep.irqAsserted());
+        assert(sep.read(0x4038, 4) == 0x6601ff);
+        assert(sep.read(0x403c, 4) == 1);
+        assert(!sep.irqAsserted() && sep.read(0x4020, 4) == 0x20001);
+        sep.write(0x4010, 0x106ff, 4);
+        assert(sep.write(0x4014, 0, 4) == Result::RomReply);
+        assert(sep.read(0x4038, 8) == 0x6506ff);
+        assert(sep.write(0x4010, 0x501ff, 8) == Result::Unsupported);
+        assert(!sep.irqAsserted() && sep.read(0x4038, 8) == 0);
+        for (unsigned i = 0; i < 16; ++i) {
+            assert(sep.write(0x4010, 0x201ff + (i << 8), 8) == Result::RomReply);
+        }
+        assert(sep.write(0x4010, 0x201ff, 8) == Result::QueueFull);
+        for (unsigned i = 0; i < 16; ++i) {
+            assert(sep.read(0x4038, 8) == 0x1006601ffULL + (i << 8));
+        }
+        assert(sep.valid() && !sep.irqAsserted());
+        std::cout << "D10 SEP ROM status, mailbox ordering and unsupported boot handling OK\n";
+    }
+
     // Part Z: I2C SMSTA is write-1-to-clear; echoing the driver's clear mask back panicked
     // AppleS5L8940XI2CController ("Bus unjam unsuccessful, SMSTA: 0aa00040").
     {
@@ -5644,6 +5910,164 @@ int main() {
         std::cout << "Part Z I2C SMSTA OK\n";
     }
 
+    // Exercise the S8000 peripheral through the CPU, including DMA, an IRQ
+    // that was masked at completion, and clearing the interrupt source.
+    {
+        DtNode root;
+        root.props = {{"name", makeBytes("device-tree")}, {"model", makeBytes("iPhone9,1")}};
+        DtNode armIo;
+        armIo.props = {{"name", makeBytes("arm-io")},
+                       {"ranges", makeRangesEntry(0ULL, 0x200000000ULL, 0x20000000ULL)}};
+        DtNode aes;
+        auto reg = makeU64(0xa108000);
+        appendLe64(reg, 0x4000);
+        aes.props = {{"name", makeBytes("aes")}, {"compatible", makeBytes("aes,s8000")},
+                     {"reg", reg}, {"interrupts", makeU32(237)}};
+        armIo.children = {aes};
+        root.children = {armIo};
+        std::vector<uint8_t> tree;
+        serializeDt(root, tree);
+        {
+            std::ofstream out(tempRoot / "firmware" / "devicetree.d10ap.raw", std::ios::binary);
+            out.write(reinterpret_cast<const char*>(tree.data()), tree.size());
+        }
+
+        std::vector<uint32_t> code;
+        std::vector<size_t> fails;
+        emitMov64H(code, 19, kD10ApUart0Base + 0x20);
+        emitMov64H(code, 20, 0x20a108000);
+        emitMov64H(code, 21, kGuestDramBase + 0x600000);
+        emitMov64H(code, 22, kD10ApAicBase);
+        const auto write = [&](unsigned rn, unsigned off, uint32_t word) {
+            emitMov64H(code, 0, word);
+            code.push_back(emitStrWH(0, rn, off));
+        };
+        const auto expect = [&](uint64_t expected) {
+            emitMov64H(code, 1, expected);
+            code.push_back(0xeb01001f); // CMP X0, X1
+            emitMov64H(code, 25, 65 + fails.size());
+            fails.push_back(code.size());
+            code.push_back(0);
+        };
+        const auto fifo = [&](uint32_t word) { write(20, 0x200, word); };
+
+        // Provision a known virtual UID; both the hardware key selector and
+        // the inline key below must match the AES-256 CBC vector in SP800-38A.
+        const auto uidPath = tempRoot / "s8000_uid.bin";
+        const std::array<uint8_t, 32> uid{
+            0x60,0x3d,0xeb,0x10,0x15,0xca,0x71,0xbe,0x2b,0x73,0xae,0xf0,0x85,0x7d,0x77,0x81,
+            0x1f,0x35,0x2c,0x07,0x3b,0x61,0x08,0xd7,0x2d,0x98,0x10,0xa3,0x09,0x14,0xdf,0xf4};
+        {
+            std::ofstream out(uidPath, std::ios::binary);
+            out.write(reinterpret_cast<const char*>(uid.data()), uid.size());
+        }
+        emitMov64H(code, 0, 0x969f402ee2bec16bULL);
+        code.push_back(emitStrXH(0, 21, 0));
+        emitMov64H(code, 0, 0x2a179373117e3de9ULL);
+        code.push_back(emitStrXH(0, 21, 8));
+        write(20, 8, 1);
+        write(20, 0x1c, 32);
+        const auto selectKey = [&](bool encrypt) {
+            if (encrypt) {
+                fifo(0x11910000); // UID AES-256 CBC encrypt, observed in 15G77.
+            } else {
+                fifo(0x10810000); // Inline key with the same bytes, decrypt.
+                for (size_t i = 0; i < uid.size(); i += 4) fifo(readLe32(uid.data() + i));
+            }
+            fifo(0x20000000);
+            for (uint32_t word : {0x03020100U, 0x07060504U, 0x0b0a0908U, 0x0f0e0d0cU}) fifo(word);
+        };
+        selectKey(true);
+        fifo(0x50000010); fifo(0x00080008); fifo(0x00600000); fifo(0x00600010);
+        fifo(0x60000008); fifo(0x00600020);
+        fifo(0x88000001);
+        code.push_back(emitLdrWH(0, 20, 0x18)); expect(32);
+        emitMov64H(code, 23, kD10ApAicBase + 0x4000);
+        write(23, 0x180 + 4 * (237 / 32), 1U << (237 % 32));
+        code.push_back(emitLdrWH(0, 22, 0x2004)); expect(0x100ed);
+        write(20, 0x18, 32);
+        code.push_back(emitLdrWH(0, 20, 0x18)); expect(0);
+        code.push_back(emitLdrXH(0, 21, 16)); expect(0xbaf1e5d6044c8cf5ULL);
+        code.push_back(emitLdrXH(0, 21, 24)); expect(0xd6fb7b5ffbab9e77ULL);
+        code.push_back(emitLdrXH(0, 21, 32)); expect(0xbaf1e5d6044c8cf5ULL);
+        code.push_back(emitLdrXH(0, 21, 40)); expect(0xd6fb7b5ffbab9e77ULL);
+        selectKey(false);
+        fifo(0x50000010); fifo(0x00080008); fifo(0x00600010); fifo(0x00600010);
+        code.push_back(emitLdrXH(0, 21, 16)); expect(0x969f402ee2bec16bULL);
+        code.push_back(emitLdrXH(0, 21, 24)); expect(0x2a179373117e3de9ULL);
+        // A DMA outside guest RAM must report an error without writing.
+        fifo(0x50000010); fifo(0x00080000); fifo(0x00600000); fifo(0);
+        code.push_back(emitLdrWH(0, 20, 0x18)); expect(4);
+        for (char ch : std::string("S8000-AES-OK\n")) write(19, 0, ch);
+        const size_t wait = code.size();
+        code.push_back(0xd503207f); // WFI
+        code.push_back(emitBH(code.size(), wait));
+        const size_t fail = code.size();
+        for (char ch : std::string("S8000-AES-FAIL ")) write(19, 0, ch);
+        code.push_back(emitStrWH(25, 19, 0));
+        write(19, 0, '\n');
+        code.push_back(emitBH(code.size(), wait));
+        for (size_t site : fails) code[site] = emitBccH(site, fail, 1);
+
+        const auto kernel = buildMiniArm64MachO(code);
+        fs::remove(tempRoot / "firmware" / "kernel_prealigned.bin", ec);
+        {
+            std::ofstream out(tempRoot / "firmware" / "kernelcache.raw", std::ios::binary);
+            out.write(reinterpret_cast<const char*>(kernel.data()), kernel.size());
+        }
+        assert(vm.start(cfg));
+        bool passed = false;
+        for (int i = 0; i < 30 && !passed; ++i) {
+            const auto lines = DualLogger::instance().recentLines(LogStream::UartKernel);
+            passed = std::any_of(lines.begin(), lines.end(), [&endsWith](const std::string& line) {
+                return endsWith(line, "] S8000-AES-OK");
+            });
+            if (!passed) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        vm.stop();
+        assert(passed);
+        std::cout << "S8000 AES CBC, DMA, and IRQ OK\n";
+    }
+
+    // Enter EL0t, take SVC via VBAR+0x400, and return to the next user
+    // instruction. EL1t also uses SP_EL0 but its vector is VBAR+0.
+    {
+        std::vector<uint32_t> code;
+        emitMov64H(code, 0, 0x805008800ULL);
+        code.push_back(0xD518C000U); // MSR VBAR_EL1, X0
+        emitMov64H(code, 0, 0x805008100ULL);
+        code.push_back(0xD5184020U); // MSR ELR_EL1, X0
+        code.push_back(0xD518401FU); // MSR SPSR_EL1, XZR
+        emitMov64H(code, 19, 0x20A0C0020ULL);
+        code.push_back(0xD69F03E0U);
+        code.resize(64, 0x14000000U);
+        code.push_back(0xD4000001U); // SVC #0
+        code.push_back(emitStrWH(1, 19, 0));
+        emitMov64H(code, 1, '\n');
+        code.push_back(emitStrWH(1, 19, 0));
+        code.push_back(0x14000000U);
+        code.resize(768, 0x14000000U);
+        code.push_back(0xD5384002U); // MRS X2, SPSR_EL1
+        code.push_back(0xB5000002U); // CBNZ X2, . (wrong return mode)
+        emitMov64H(code, 1, 'U');
+        code.push_back(0xD69F03E0U);
+        const auto kernel = buildMiniArm64MachO(code);
+        fs::remove(tempRoot / "firmware" / "kernel_prealigned.bin", ec);
+        std::ofstream out(tempRoot / "firmware" / "kernelcache.raw", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(kernel.data()), kernel.size());
+        out.close();
+        assert(vm.start(cfg));
+        bool passed = false;
+        for (int i = 0; i < 30 && !passed; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            for (const auto& line : DualLogger::instance().recentLines(LogStream::UartKernel, 12))
+                if (endsWith(line, "] U")) passed = true;
+        }
+        vm.stop();
+        assert(passed);
+        std::cout << "EL0 SVC and ERET OK\n";
+    }
+    fs::remove_all(tempRoot, ec);
     std::cout << "d10ap_verify PASSED: timebase=24000000Hz patched (32/64-bit), CNTFRQ/CNTPCT/CNTVCT/CTL verified, /chosen random-seed=64B + nvram=8192B verified, prealigned-mmap OK, Kryo280 pin + UART OK, snapshot round-trip OK, ARM64 ISA (CLZ/CLS/PMULL/SHL/ScalarFP/FixedPt) OK, XNU 16K MMU + SW-TLB + OSUnserializeXML Base64 + TLBI + FIQ OK, ARMv8 Crypto (AES/SHA1/SHA256) KAT OK, AIC Mask/IRQ40 Regression OK, AdvSIMD Scalar 0x7e61d800 Regression OK, ProgressWatchdog + FastDecodeCache OK, ArmIoWdtClock + WdtMmio + SafeModeReset OK, AppleT8010IOClockTable OK, Armv8ExclusiveMonitor OK, ApplePmgrOptionalBridgeMask OK, AppleAicIpidMask44 OK, ApplePmgrVoltageStates OK, ScalarFpCompareSelect OK, AppleEmbeddedPcieNvmeDartCow OK, IoMobileFramebufferDisp0 OK, AppleT700XTempSensor OK, RootfsDiscoveryAndStorage OK, T8010DartDirectL2AndApciePriority OK, AppleT8010Pmgr0x80230PsConvergence OK, AppleT8010PmgrVvfcPcoreSplit OK, T8010GpuFenderAndApcieCtrl OK, D10ApRangesAndS3eClass018002 OK\n";
     return 0;
 }

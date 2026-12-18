@@ -61,6 +61,9 @@ inline constexpr const char* kSlirpDnsIp = "10.0.2.3";
 inline constexpr uint64_t kWatchdogUartWarnMs = 15000ULL;
 inline constexpr uint64_t kWatchdogUartHangMs = 30000ULL;
 inline constexpr uint64_t kWatchdogUartProgressHangMs = 120000ULL;
+// A quiet, active userspace boot on a phone can spend several minutes
+// faulting in the cache and launching its first helpers.
+inline constexpr uint64_t kWatchdogUserspaceProgressHangMs = 240000ULL;
 inline constexpr uint64_t kWatchdogGpuHangMs = 20000ULL;
 inline constexpr uint64_t kWatchdogBootWindowMs = 45000ULL;
 

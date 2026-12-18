@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Color
+import android.graphics.drawable.Drawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -55,7 +56,19 @@ class VmDisplayActivity : AppCompatActivity(), SurfaceHolder.Callback, Choreogra
     @Volatile private var measuredFps = 60
     @Volatile private var cacheHitLabel = "Cache:..."
     @Volatile private var fbStageLabel = "FB:Chờ"
-    @Volatile private var guestOwnsFb = false
+    private var verboseBoot = false
+    // Optional iBoot image extracted from the matching IPSW at packaging time.
+    // This lives on the Android status view, never in the guest framebuffer.
+    private val bootImage by lazy {
+        try {
+            assets.open("applelogo.png").use { Drawable.createFromStream(it, null) }?.apply {
+                val width = resources.displayMetrics.widthPixels * 130 / 750
+                setBounds(0, 0, width, width * intrinsicHeight / intrinsicWidth)
+            }
+        } catch (_: java.io.IOException) {
+            null
+        }
+    }
     @Volatile private var isDisplayAsleep = false
     @Volatile private var guestVolumePercent = 65
     @Volatile private var lastTouchSummary = "Chạm khung hình 750×1334 · Chạm nút iOS cạnh trái để mở Bubble"
@@ -120,6 +133,7 @@ class VmDisplayActivity : AppCompatActivity(), SurfaceHolder.Callback, Choreogra
         // Ensure DualLogger writes early-boot, UART, trap, and runtime logs silently to uart_kernel.log
         NativeVmBridge.nativeInitSandbox(sandboxRoot.absolutePath)
         val prefs = settingsStore.load()
+        verboseBoot = prefs.verboseBoot
         vsyncEnabled = prefs.vsyncEnabled
         reduceShaderLoad = prefs.reduceShaderLoad
         edgeSenseHomeEnabled = prefs.edgeSenseHomeEnabled
@@ -469,14 +483,64 @@ class VmDisplayActivity : AppCompatActivity(), SurfaceHolder.Callback, Choreogra
     }
 
     private fun updateDiagnosticsBannerUi() {
-        try {
-            val vmSt = JSONObject(NativeVmBridge.nativeGetD10ApStatusJson())
-            guestOwnsFb = vmSt.optBoolean("guestOwnsFramebuffer")
-        } catch (_: Throwable) {
-            // Keep prior state
+        val banner = binding.tvVmDiagnosticsBanner
+        if (isDisplayAsleep || !NativeVmBridge.isNativeLoaded) {
+            banner.visibility = View.GONE
+            return
         }
-        // Keep the display unobstructed; full diagnostics are silently recorded to uart_kernel.log.
-        binding.tvVmDiagnosticsBanner.visibility = View.GONE
+        val status = runCatching { JSONObject(NativeVmBridge.nativeGetD10ApStatusJson()) }
+            .getOrNull()
+        if (status == null || status.optBoolean("displayAsleep")) {
+            banner.visibility = View.GONE
+            return
+        }
+
+        val seconds = status.optLong("uptimeMs") / 1000
+        val running = status.optBoolean("running")
+        val reason = status.optString("haltReason").ifBlank { status.optString("lastError") }
+        if (status.optBoolean("guestOwnsFramebuffer") && (running || reason.isBlank())) {
+            banner.visibility = View.GONE
+            return
+        }
+        // A stopped console leaves its last pixels on screen. Give the
+        // stop reason an opaque background so it's readable over that text.
+        banner.setBackgroundColor(if (!running && reason.isNotBlank()) Color.BLACK else Color.TRANSPARENT)
+        val image = if (running && !verboseBoot) bootImage else null
+        if (banner.compoundDrawables[1] !== image) {
+            banner.setCompoundDrawables(null, image, null, null)
+        }
+        banner.text = buildString {
+            appendLine(getString(if (running) R.string.boot_wait_display else R.string.boot_stopped))
+            append(getString(R.string.boot_progress, seconds / 60, seconds % 60,
+                status.optLong("uartLinesEmitted"), status.optLong("instructionsExecuted") / 1_000_000L))
+            if (reason.isNotBlank()) {
+                append("\n\n").append(reason)
+            } else if (status.optInt("watchdogState") in 2..5) {
+                append("\n\n").append(status.optString("watchdogMsg"))
+            }
+            if (!verboseBoot && running && reason.isBlank()) {
+                // Show the last significant guest event during long UART gaps.
+                val stage = NativeVmBridge.nativeGetRecentLogs(0, 32).lineSequence()
+                    .map { it.substringAfter("] ").trim() }
+                    .lastOrNull {
+                        it.startsWith("[D10AP_HW_INIT]") || it.contains("mounted volume:") ||
+                            it.contains("Setting NAND status to Ready") ||
+                            it.startsWith("Darwin Bootstrapper") || it.startsWith("QUICKCHECK") ||
+                            it.contains(" on /private/var ") || it.contains("IN MKB_INIT") ||
+                            it.contains("Boot task failed:")
+                    }
+                if (stage != null && !stage.startsWith("[D10AP_HW_INIT]")) {
+                    append("\n\n").append(stage.take(96))
+                }
+            }
+            if (verboseBoot) {
+                val lines = NativeVmBridge.nativeGetRecentLogs(0, 6).trimEnd()
+                if (lines.isNotEmpty()) {
+                    append("\n\n").append(lines.lineSequence().joinToString("\n") { it.take(80) })
+                }
+            }
+        }
+        banner.visibility = View.VISIBLE
     }
 
     private fun triggerIosHome(keyTag: String) {
@@ -558,7 +622,6 @@ class VmDisplayActivity : AppCompatActivity(), SurfaceHolder.Callback, Choreogra
                 }
                 runOnUiThread {
                     updateHudText()
-                    updateDiagnosticsBannerUi()
                 }
             }
         }

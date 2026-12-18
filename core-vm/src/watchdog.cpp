@@ -20,7 +20,8 @@ void VmWatchdog::start(AbortCallback onAbort,
                        uint64_t uartHangMs,
                        uint64_t gpuHangMs,
                        uint64_t uartProgressHangMs,
-                       ProgressCallback onCheckProgress) {
+                       ProgressCallback onCheckProgress,
+                       uint64_t userspaceProgressHangMs) {
     stop();
 
     {
@@ -30,10 +31,13 @@ void VmWatchdog::start(AbortCallback onAbort,
         uartWarnMs_ = uartWarnMs;
         uartHangMs_ = uartHangMs;
         uartProgressHangMs_ = (uartProgressHangMs > uartHangMs) ? uartProgressHangMs : uartHangMs;
+        userspaceProgressHangMs_ = std::max(uartProgressHangMs_, userspaceProgressHangMs);
         gpuHangMs_ = gpuHangMs;
 
         const uint64_t now = nowMs();
         bootStartMs_ = now;
+        sharedCacheMs_ = 0;
+        lastVideoMs_ = 0;
         lastUartMs_ = now;
         lastGpuFrameMs_ = now;
         springBoardActive_ = false;
@@ -101,6 +105,23 @@ void VmWatchdog::onUartLine(const std::string& line) {
     }
 }
 
+void VmWatchdog::onVideoConsoleOutput() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!running_.load() || springBoardActive_ || state_ == WatchdogState::KernelPanicSafeMode) return;
+    lastVideoMs_ = nowMs();
+    progressExtendedLogged_ = false;
+    state_ = WatchdogState::BootMonitoring;
+    statusMessageVi_ = "XNU đang ghi vào màn hình";
+}
+
+void VmWatchdog::onSharedCacheAccess() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!running_.load() || springBoardActive_ || sharedCacheMs_ != 0) return;
+    sharedCacheMs_ = nowMs();
+    DualLogger::instance().log(LogStream::UartKernel,
+        "[BOOT_PROGRESS] EL0 shared cache access");
+}
+
 void VmWatchdog::onGpuFramePresented() {
     std::lock_guard<std::mutex> lock(mutex_);
     lastGpuFrameMs_ = nowMs();
@@ -145,15 +166,20 @@ void VmWatchdog::monitorLoop() {
         }
 
         const uint64_t now = nowMs();
-        const uint64_t uartSilence = now - lastUartMs_;
+        const uint64_t lastOutput = std::max(lastUartMs_, lastVideoMs_);
+        const uint64_t consoleSilence = now - lastOutput;
         const uint64_t gpuSilence = now - lastGpuFrameMs_;
 
         if (!springBoardActive_) {
-            if (uartSilence >= uartHangMs_) {
+            if (consoleSilence >= uartHangMs_) {
                 bool allowProgressExtend = false;
                 std::string progressNote;
-                if (uartProgressHangMs_ > uartHangMs_ &&
-                    uartSilence < uartProgressHangMs_ &&
+                const auto progressDeadlineMs = sharedCacheMs_ != 0
+                    ? userspaceProgressHangMs_ : uartProgressHangMs_;
+                if (progressDeadlineMs > uartHangMs_ &&
+                    // Only the hard deadline moves. Keep measuring actual
+                    // console silence for the warning and dead-loop probe.
+                    now - std::max(lastOutput, sharedCacheMs_) < progressDeadlineMs &&
                     progressCallback_) {
                     ProgressCallback progressCb = progressCallback_;
                     lock.unlock();
@@ -162,8 +188,8 @@ void VmWatchdog::monitorLoop() {
                     if (!running_.load() || springBoardActive_) {
                         continue;
                     }
-                    // Re-check if UART arrived while probe ran
-                    const uint64_t refreshedSilence = nowMs() - lastUartMs_;
+                    // Re-check if output arrived while probe ran
+                    const uint64_t refreshedSilence = nowMs() - std::max(lastUartMs_, lastVideoMs_);
                     if (refreshedSilence < uartHangMs_) {
                         continue;
                     }
@@ -172,8 +198,8 @@ void VmWatchdog::monitorLoop() {
                     state_ = WatchdogState::UartIoWarning;
                     statusMessageVi_ = "Nhân XNU vẫn đang xử lý tiến trình hợp lệ (" +
                         (progressNote.empty() ? "CPU active" : progressNote) +
-                        ") — gia hạn ngưỡng chờ UART lên " +
-                        std::to_string(uartProgressHangMs_ / 1000ULL) + "s";
+                        ") — gia hạn ngưỡng chờ console lên " +
+                        std::to_string(progressDeadlineMs / 1000ULL) + "s";
                     if (!progressExtendedLogged_) {
                         progressExtendedLogged_ = true;
                         const std::string extLog = "[WATCHDOG_EXTEND] " + statusMessageVi_;
@@ -184,10 +210,10 @@ void VmWatchdog::monitorLoop() {
                     continue;
                 }
 
-                const uint64_t abortSec = std::max<uint64_t>(1ULL, uartSilence / 1000ULL);
+                const uint64_t abortSec = std::max<uint64_t>(1ULL, consoleSilence / 1000ULL);
                 state_ = WatchdogState::KernelHangDetected;
                 statusMessageVi_ = "VM ĐÃ TREO (Kernel Hang) - Đã ngắt an toàn sau " +
-                    std::to_string(abortSec) + "s im lặng UART";
+                    std::to_string(abortSec) + "s không có đầu ra console";
                 if (!progressNote.empty()) {
                     statusMessageVi_ += " [" + progressNote + "]";
                 }
@@ -202,10 +228,10 @@ void VmWatchdog::monitorLoop() {
                     cb(WatchdogState::KernelHangDetected, detail);
                 }
                 return;
-            } else if (uartSilence >= uartWarnMs_) {
+            } else if (consoleSilence >= uartWarnMs_) {
                 if (state_ != WatchdogState::UartIoWarning) {
                     state_ = WatchdogState::UartIoWarning;
-                    statusMessageVi_ = "Nhân XNU đang xử lý nặng hoặc nghẽn I/O (>15s chưa có UART mới)";
+                    statusMessageVi_ = "Nhân XNU đang xử lý nặng hoặc nghẽn I/O (>15s chưa có đầu ra console mới)";
                     DualLogger::instance().log(LogStream::UartKernel, "[WATCHDOG_WARN] " + statusMessageVi_);
                 }
             }

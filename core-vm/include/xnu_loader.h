@@ -120,6 +120,10 @@ struct LoadedXnuImage {
     std::string wdtClockIdsStr;
     uint64_t wdtClockBeforeHz = 0;
     uint64_t wdtClockAfterHz = 0;
+    uint64_t sepRegPhys = 0;
+    uint32_t sepRxIrq = 0;
+    uint64_t aesRegPhys = 0, aesRegSize = 0;
+    uint32_t aesIrq = 0;
     uint64_t wdtRegPhys = 0;
     uint64_t wdtRegSize = 0;
     bool hasPmgrNode = false;
@@ -242,6 +246,7 @@ LoadedXnuImage loadXnuKernelIntoGuestRam(
     size_t guestRamSize,
     uint64_t guestPhysBase,
     bool verboseBoot,
-    bool safeMode);
+    bool safeMode,
+    uint32_t apfsRootPartition = 0U);
 
 } // namespace iosvm
