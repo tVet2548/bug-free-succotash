@@ -36,7 +36,7 @@ void VmWatchdog::start(AbortCallback onAbort,
 
         const uint64_t now = nowMs();
         bootStartMs_ = now;
-        sharedCacheMs_ = 0;
+        firstUserspaceMs_ = 0;
         lastVideoMs_ = 0;
         lastUartMs_ = now;
         lastGpuFrameMs_ = now;
@@ -114,12 +114,12 @@ void VmWatchdog::onVideoConsoleOutput() {
     statusMessageVi_ = "XNU đang ghi vào màn hình";
 }
 
-void VmWatchdog::onSharedCacheAccess() {
+void VmWatchdog::onUserspaceExecution() {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!running_.load() || springBoardActive_ || sharedCacheMs_ != 0) return;
-    sharedCacheMs_ = nowMs();
+    if (!running_.load() || springBoardActive_ || firstUserspaceMs_ != 0) return;
+    firstUserspaceMs_ = nowMs();
     DualLogger::instance().log(LogStream::UartKernel,
-        "[BOOT_PROGRESS] EL0 shared cache access");
+        "[BOOT_PROGRESS] First EL0 instruction fetched");
 }
 
 void VmWatchdog::onGpuFramePresented() {
@@ -174,12 +174,12 @@ void VmWatchdog::monitorLoop() {
             if (consoleSilence >= uartHangMs_) {
                 bool allowProgressExtend = false;
                 std::string progressNote;
-                const auto progressDeadlineMs = sharedCacheMs_ != 0
+                const auto progressDeadlineMs = firstUserspaceMs_ != 0
                     ? userspaceProgressHangMs_ : uartProgressHangMs_;
                 if (progressDeadlineMs > uartHangMs_ &&
                     // Only the hard deadline moves. Keep measuring actual
                     // console silence for the warning and dead-loop probe.
-                    now - std::max(lastOutput, sharedCacheMs_) < progressDeadlineMs &&
+                    now - std::max(lastOutput, firstUserspaceMs_) < progressDeadlineMs &&
                     progressCallback_) {
                     ProgressCallback progressCb = progressCallback_;
                     lock.unlock();

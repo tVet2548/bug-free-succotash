@@ -4992,12 +4992,6 @@ void D10ApMachine::reportTranslationFault(Arm64VcpuState& cpu, uint64_t faultAdd
                                           uint32_t fsc, bool& outFaultRaised, bool& outFatalStop) {
     outFaultRaised = false;
     outFatalStop = false;
-    // 15G77 dyld demand-pages the arm64 shared region before launchd
-    // prints its first line. Count this once, never ordinary kernel faults.
-    if (cpu.userMode && !isWrite && fsc == 0x07U &&
-        faultAddr >= 0x180000000ULL && faultAddr < 0x200000000ULL) {
-        watchdog_.onSharedCacheAccess();
-    }
     if (cpu.mmuFaultLogCount < 24U) {
         cpu.mmuFaultLogCount++;
         char fbuf[256];
@@ -5379,6 +5373,7 @@ void D10ApMachine::runCpuLoop(uint32_t cpuIdx) {
     }
 
     uint64_t localExecuted = 0;
+    bool watchForUserspace = cpuIdx == 0 && config_.watchdogAutoAbort30s;
     while (running_.load(std::memory_order_relaxed)) {
         if (__builtin_expect(cpu.halted, 0)) {
             if (countedRunning) {
@@ -5490,6 +5485,12 @@ void D10ApMachine::runCpuLoop(uint32_t cpuIdx) {
                     }
                 }
             }
+        }
+        // A successful EL0 fetch marks userspace even before dyld maps
+        // its shared cache. Faulting fetches take the exception path above.
+        if (__builtin_expect(watchForUserspace && cpu.userMode, 0)) {
+            watchForUserspace = false;
+            watchdog_.onUserspaceExecution();
         }
         recordTraceEntry(cpu, cpu.pc, insn);
 
