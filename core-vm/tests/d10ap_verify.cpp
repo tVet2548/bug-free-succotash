@@ -6130,7 +6130,8 @@ int main() {
         assert(checkKeyStoreLayout(1, body.data(), 100) == KeyStoreLayout::Valid);
         assert(checkKeyStoreLayout(3, body.data(), 92) == KeyStoreLayout::Valid);
         assert(checkKeyStoreLayout(3, body.data(), 100) == KeyStoreLayout::Invalid);
-        assert(checkKeyStoreLayout(2, body.data(), 100) == KeyStoreLayout::Unknown);
+        assert(checkKeyStoreLayout(2, body.data(), 92) == KeyStoreLayout::Valid);
+        assert(checkKeyStoreLayout(2, body.data(), 100) == KeyStoreLayout::Invalid);
         for (size_t n = 0; n < 100; ++n)
             assert(checkKeyStoreLayout(1, body.data(), n) == KeyStoreLayout::Invalid);
         for (unsigned n = 0; n < 256; ++n) {

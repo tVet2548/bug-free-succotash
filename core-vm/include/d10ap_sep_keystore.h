@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #ifdef IOSVM_SEP_OPENSSL
+#include "virtual_system_bag.h"
 #include <openssl/crypto.h>
 #include <openssl/sha.h>
 #endif
@@ -22,6 +23,7 @@ inline KeyStoreLayout checkKeyStoreLayout(uint8_t selector, const uint8_t* data,
         case 4: // state (0x69629e4)
             fieldsBeforeLength = 20; // result, u64, two u32
             break;
+        case 2: // save: fixed-width handle instead of a counted blob
         case 3: // 0x69627dc
             fieldsBeforeLength = 12; // result, u64
             break;
@@ -43,6 +45,7 @@ inline KeyStoreLayout checkKeyStoreLayout(uint8_t selector, const uint8_t* data,
     // The protected context path transforms the body before field decoding.
     if (contextBytes > 0x1c && (data[4 + 0x1c] & 1)) return KeyStoreLayout::Unknown;
     if (le32(data + resultOffset) != 0) return KeyStoreLayout::Invalid;
+    if (selector == 2) return size == resultOffset + 16 ? KeyStoreLayout::Valid : KeyStoreLayout::Invalid;
     const size_t blobLengthOffset = resultOffset + fieldsBeforeLength;
     const size_t blobOffset = blobLengthOffset + 4;
     const size_t available = size - blobOffset;
@@ -51,9 +54,13 @@ inline KeyStoreLayout checkKeyStoreLayout(uint8_t selector, const uint8_t* data,
         ? KeyStoreLayout::Valid : KeyStoreLayout::Invalid;
 }
 
-// Error-only dispatch for the empty virtual handle registry. Zero means
-// unsupported, never a successful reply. See docs/sep_real_firmware.md.
-inline int keyStoreRequestError(uint8_t selector, const uint8_t* data, size_t size) {
+// Zero with no reply bytes means unsupported.
+inline int keyStoreRequestError(uint8_t selector, const uint8_t* data, size_t size
+#ifdef IOSVM_SEP_OPENSSL
+                                , VirtualSystemBag* bag = nullptr, const VirtualSepKey* key = nullptr,
+                                uint8_t* reply = nullptr, size_t* length = nullptr
+#endif
+                                ) {
     const auto layout = checkKeyStoreLayout(selector, data, size);
     if (layout == KeyStoreLayout::Invalid) return -13;
 #ifdef IOSVM_SEP_OPENSSL
@@ -72,7 +79,40 @@ inline int keyStoreRequestError(uint8_t selector, const uint8_t* data, size_t si
     // A nonzero session ID requires a separate session lookup.
     for (size_t i = 32; i < 40; ++i)
         if (context[i]) return 0;
-    if (selector == 4) return -3;
+    if (!bag || !key || !reply || !length) return selector == 4 ? -3 : 0;
+    auto word = [](const uint8_t* p) {
+        return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
+    };
+    const auto handle = word(data + 88);
+    uint8_t response[148]{};
+    std::memcpy(response, data, 76);
+    size_t bytes = 84;
+    if (selector == 1) {
+        if (size != 100 || handle != 0 || word(data+92) != UINT32_MAX) return 0;
+        if (!bag->create(*key)) return -1;
+        response[80] = VirtualSystemBag::temporary;
+    } else if (selector == 2) {
+        VirtualSystemBag::Blob saved{};
+        if (!bag->save(handle, saved)) return -3;
+        response[80] = saved.size();
+        std::memcpy(response+84, saved.data(), saved.size());
+        bytes += saved.size();
+    } else if (selector == 3) {
+        VirtualSystemBag::Blob saved{};
+        if (handle != saved.size()) return -1;
+        std::memcpy(saved.data(), data+92, saved.size());
+        if (!bag->load(*key, saved)) return -1;
+        response[80] = VirtualSystemBag::temporary;
+    } else {
+        if (!bag->active() || handle > VirtualSystemBag::temporary) return -3;
+        if (word(data+92) != UINT32_MAX || size != 100) return 0;
+        bytes = 92;
+    }
+    if (!RAND_bytes(response+24, 8) || !SHA256(response+20, bytes-20, digest)) return -1;
+    std::memcpy(response+4, digest, 16);
+    std::memcpy(reply, response, bytes);
+    *length = bytes;
+    return 0;
 #endif
     return 0;
 }

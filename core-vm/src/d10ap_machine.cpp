@@ -4361,6 +4361,9 @@ void transformAesBlock(AesBlock& block, const AesSchedule& keys, int rounds, boo
 
 void D10ApMachine::initSepKey(bool allowCreate) {
     sepKey_.fill(0);
+#ifdef IOSVM_SEP_OPENSSL
+    systemBag_.reset();
+#endif
     sepKeyPresent_ = false;
     if (!sepBase_) return;
     const std::string directory = config_.sandboxRoot + "/sep-state";
@@ -4916,7 +4919,22 @@ void D10ApMachine::writePhysicalAtPa(uint64_t paddr, uint64_t value, uint8_t siz
                 D10ApSepRom::KeyStoreHeader header{};
                 if (sepRom_.decodeKeyStoreHeader(guestRamSize_, header)) {
                     const auto* input = guestRam_ + header.inputOffset;
+#ifdef IOSVM_SEP_OPENSSL
+                    if (!sepRom_.canReplyKeyStore()) return;
+                    size_t bytes = 0;
+                    const int error = keyStoreRequestError(header.selector, input, header.inputBytes,
+                        &systemBag_, sepKeyPresent_ ? &sepKey_ : nullptr,
+                        guestRam_ + header.outputOffset, &bytes);
+                    if (bytes && sepRom_.replyKeyStoreData(bytes)) {
+                        syncSepRxIrqLocked();
+                        if (sepKeyStoreTraceCount_++ < 8)
+                            DualLogger::instance().log(LogStream::UartKernel,
+                                "[SEP_CTRL] KeyStore success selector=" + std::to_string(header.selector));
+                        return;
+                    }
+#else
                     const int error = keyStoreRequestError(header.selector, input, header.inputBytes);
+#endif
                     if (error && sepRom_.replyKeyStoreError(error)) {
                         syncSepRxIrqLocked();
                         if (sepKeyStoreTraceCount_ < 8) {

@@ -1,0 +1,99 @@
+#pragma once
+
+#ifdef IOSVM_SEP_OPENSSL
+#include "virtual_sep_key.h"
+#include <openssl/evp.h>
+#include <openssl/rand.h>
+#include <cstring>
+
+namespace iosvm {
+
+// VM-private KeyBagKeys encoding. Only the guest plist and SKS framing
+// are shared with 15G77. No passcode or protected-session support.
+class VirtualSystemBag {
+public:
+    using Blob = std::array<uint8_t, 64>;
+    using Plist = std::array<uint8_t, 144>;
+    static constexpr uint32_t temporary = 1;
+    static constexpr uint32_t system = 0;
+
+    bool active() const { return active_; }
+    void reset() { active_ = false; blob_ = {}; }
+
+    // VSB1 | 96-bit nonce | encrypted 256-bit bag secret | GCM tag.
+    bool create(const VirtualSepKey& key) {
+        if (active_) return false;
+        Blob candidate{'V','S','B','1'};
+        std::array<uint8_t, 32> secret{};
+        bool ok = RAND_bytes(secret.data(), secret.size()) == 1 &&
+                  RAND_bytes(candidate.data()+4, 12) == 1 &&
+                  crypt(true, key, candidate, secret.data());
+        OPENSSL_cleanse(secret.data(), secret.size());
+        if (!ok) return false;
+        blob_ = candidate;
+        active_ = true;
+        return true;
+    }
+
+    bool save(uint32_t handle, Blob& out) const {
+        if (!active_ || (handle != temporary && handle != system)) return false;
+        out = blob_;
+        return true;
+    }
+
+    bool load(const VirtualSepKey& key, Blob candidate) {
+        if (std::memcmp(candidate.data(), "VSB1", 4) != 0 ||
+            (active_ && candidate != blob_)) return false;
+        std::array<uint8_t, 32> secret{};
+        bool ok = crypt(false, key, candidate, secret.data());
+        OPENSSL_cleanse(secret.data(), secret.size());
+        if (!ok) return false;
+        blob_ = candidate;
+        active_ = true;
+        return true;
+    }
+
+    // Binary plist: dictionary, two keys, 64-byte data, string "1",
+    // five one-byte object offsets and the 32-byte trailer.
+    static Plist encode(const Blob& blob) {
+        Plist p{};
+        constexpr char prefix[] = "bplist00\xd2\x01\x02\x03\x04\x5aKeyBagKeys\x5dKeyBagVersion\x4f\x10\x40";
+        static_assert(sizeof(prefix)-1 == 41);
+        std::memcpy(p.data(), prefix, 41);
+        std::memcpy(p.data()+41, blob.data(), blob.size());
+        std::memcpy(p.data()+105, "Q1\x08\x0d\x18\x26\x69", 7);
+        p[118] = p[119] = 1;
+        p[127] = 5;
+        p[143] = 107;
+        return p;
+    }
+
+    bool restore(const VirtualSepKey& key, const Plist& p) {
+        Blob candidate{};
+        std::memcpy(candidate.data(), p.data()+41, candidate.size());
+        return encode(candidate) == p && load(key, candidate);
+    }
+
+private:
+    bool active_ = false;
+    Blob blob_{};
+
+    static bool crypt(bool encrypt, const VirtualSepKey& key, Blob& b, uint8_t* secret) {
+        auto* ctx = EVP_CIPHER_CTX_new();
+        if (!ctx) return false;
+        int n = 0;
+        uint8_t tail[EVP_MAX_BLOCK_LENGTH]{};
+        bool ok = EVP_CipherInit_ex(ctx, EVP_aes_256_gcm(), nullptr, key.data(), b.data()+4, encrypt) == 1 &&
+                  EVP_CipherUpdate(ctx, nullptr, &n, b.data(), 4) == 1 &&
+                  EVP_CipherUpdate(ctx, encrypt ? b.data()+16 : secret, &n,
+                                   encrypt ? secret : b.data()+16, 32) == 1 && n == 32 &&
+                  (encrypt || EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, 16, b.data()+48) == 1) &&
+                  EVP_CipherFinal_ex(ctx, tail, &n) == 1 && n == 0 &&
+                  (!encrypt || EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, 16, b.data()+48) == 1);
+        EVP_CIPHER_CTX_free(ctx);
+        return ok;
+    }
+};
+
+} // namespace iosvm
+#endif

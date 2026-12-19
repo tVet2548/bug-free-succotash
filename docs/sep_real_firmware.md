@@ -1,6 +1,6 @@
 <!-- coderabbit-ai-generated:v1 -->
 
-<!-- coderabbit-ai-generated-section:v1:6daad2ab4db016867ac43e232b34e675abd54caaac13a15c575bb2d88422989d -->
+<!-- coderabbit-ai-generated-section:v1:dd5565baaf044817b148473bb50354c79c18deb0e4df4e7a2e8dd923d5d33a1d -->
 
 # D10AP SEP firmware — iOS 11.4.1 (15G77)
 
@@ -191,5 +191,9 @@ The next implementation boundary is SKS selector 2, separate from a boot hook:
 - Independent AP check: codec pointer at kernelcache file offset `0x1b5f3d0` maps to unslid `0x69625d4`. The client handles the request fields at `0x69626fc/0x6962718`, decodes counted reply bytes at `0x6962780`, and checks total consumption at `0x696278c–0x6962794`.
 
 This confirms how a save returns bytes. It does not supply the bag serializer, a verified synthetic persist/load vector, or the durable volume and host key binding. The next integration test must create and save a real virtual bag, cold boot twice from the same volume and host key, and verify normal boot loads that bag without creating it again. The first state query may still legitimately report a missing in-memory handle before deserialization. The milestone is a successful load through MKB_INIT.
+
+## Host implementation: virtual system bag
+
+The OpenSSL build implements the clear v1 no-passcode subset. The guest file is a binary property list: KeyBagKeys (data, MobileKeyBag +0x1ffc/+0x2008) and KeyBagVersion (string "1", CFStrings 0x36fe8/0x37008 at +0x1784–0x1794). keybagd +0x18f98 reads a property list; +0x24ce0 looks up KeyBagKeys. The data itself is opaque to that reader. Our VSB1 encoding uses the VM's persistent key and AES-256-GCM to protect a newly generated 32-byte bag secret, with a random 12-byte nonce and 16-byte tag. It is VM-specific, not a hardware bag or a complete class-key implementation. The no-passcode model has a system handle 0 and temporary handle 1. Only an active bag can answer query mode with zero lock bits; hardware flags and additional operations remain unverified.
 
 <!-- /coderabbit-ai-generated:v1 -->

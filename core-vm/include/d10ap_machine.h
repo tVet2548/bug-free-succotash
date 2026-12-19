@@ -1,6 +1,7 @@
 #pragma once
 
 #include "d10ap_sep_rom.h"
+#include "virtual_system_bag.h"
 #ifdef IOSVM_TRACE_SEP_READS
 #include "sep_read_trace.h"
 #endif
@@ -473,6 +474,9 @@ private:
     unsigned sepUnsupportedMask_ = 0;
     std::atomic<bool> keyStoreBlocked_{false};
     std::array<uint8_t, 32> sepKey_{};
+#ifdef IOSVM_SEP_OPENSSL
+    VirtualSystemBag systemBag_;
+#endif
     bool sepKeyPresent_ = false;
 
     uint64_t aesBase_ = 0, aesSize_ = 0;

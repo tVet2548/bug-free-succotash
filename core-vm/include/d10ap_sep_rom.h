@@ -190,6 +190,15 @@ struct D10ApSepRom {
 
     // Decrypted payload +0x11f728: a failed decode leaves status -13.
     // No output bytes are published on this path.
+    bool canReplyKeyStore() const { return queued < replies.size() && keyStoreBuffersReady() &&
+        endpoint(lastCommand_) == 0x12 && !(lastCommand_ & 0x8000); }
+
+    bool replyKeyStoreData(size_t bytes) {
+        if (!canReplyKeyStore() || !bytes || bytes > kTransferBytes) return false;
+        enqueue((lastCommand_ & 0xffffffULL) | 0x8000ULL | (uint64_t{bytes} << 48));
+        return true;
+    }
+
     bool replyKeyStoreError(int status) {
         if (status >= 0 || status < -128 || queued == replies.size() ||
             !keyStoreBuffersReady() || endpoint(lastCommand_) != 0x12 || (lastCommand_ & 0x8000))
