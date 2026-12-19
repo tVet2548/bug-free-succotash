@@ -52,9 +52,13 @@ void VmWatchdog::start(AbortCallback onAbort,
     worker_ = std::thread(&VmWatchdog::monitorLoop, this);
 }
 
-void VmWatchdog::stop() {
+void VmWatchdog::requestStop() {
     running_.store(false);
     cv_.notify_all();
+}
+
+void VmWatchdog::stop() {
+    requestStop();
     {
         std::lock_guard<std::mutex> joinLock(joinMutex_);
         if (worker_.joinable()) {
@@ -77,6 +81,9 @@ void VmWatchdog::onUartLine(const std::string& line) {
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        // A final UART flush during teardown must not erase the stop cause.
+        if (!running_.load() && (state_ == WatchdogState::ConsoleTimeout ||
+                                 state_ == WatchdogState::KernelHangDetected)) return;
         lastUartMs_ = nowMs();
         lastUartLine_ = line;
         progressExtendedLogged_ = false;
@@ -172,29 +179,25 @@ void VmWatchdog::monitorLoop() {
 
         if (!springBoardActive_) {
             if (consoleSilence >= uartHangMs_) {
-                bool allowProgressExtend = false;
+                bool cpuActive = false;
                 std::string progressNote;
-                const auto progressDeadlineMs = firstUserspaceMs_ != 0
-                    ? userspaceProgressHangMs_ : uartProgressHangMs_;
-                if (progressDeadlineMs > uartHangMs_ &&
-                    // Only the hard deadline moves. Keep measuring actual
-                    // console silence for the warning and dead-loop probe.
-                    now - std::max(lastOutput, firstUserspaceMs_) < progressDeadlineMs &&
-                    progressCallback_) {
+                // Probe even at the hard deadline: a quiet console alone
+                // doesn't prove a CPU stall. Never renew the deadline here.
+                if (progressCallback_) {
                     ProgressCallback progressCb = progressCallback_;
                     lock.unlock();
-                    allowProgressExtend = progressCb(progressNote);
+                    cpuActive = progressCb(progressNote);
                     lock.lock();
-                    if (!running_.load() || springBoardActive_) {
-                        continue;
-                    }
-                    // Re-check if output arrived while probe ran
-                    const uint64_t refreshedSilence = nowMs() - std::max(lastUartMs_, lastVideoMs_);
-                    if (refreshedSilence < uartHangMs_) {
+                    if (!running_.load() || springBoardActive_ ||
+                        std::max(lastUartMs_, lastVideoMs_) != lastOutput) {
                         continue;
                     }
                 }
-                if (allowProgressExtend) {
+                const uint64_t checkedAt = nowMs();
+                const auto progressDeadlineMs = firstUserspaceMs_ != 0
+                    ? userspaceProgressHangMs_ : uartProgressHangMs_;
+                if (cpuActive && progressDeadlineMs > uartHangMs_ &&
+                    checkedAt - std::max(lastOutput, firstUserspaceMs_) < progressDeadlineMs) {
                     state_ = WatchdogState::UartIoWarning;
                     statusMessageVi_ = "Nhân XNU vẫn đang xử lý tiến trình hợp lệ (" +
                         (progressNote.empty() ? "CPU active" : progressNote) +
@@ -210,22 +213,30 @@ void VmWatchdog::monitorLoop() {
                     continue;
                 }
 
-                const uint64_t abortSec = std::max<uint64_t>(1ULL, consoleSilence / 1000ULL);
-                state_ = WatchdogState::KernelHangDetected;
-                statusMessageVi_ = "VM ĐÃ TREO (Kernel Hang) - Đã ngắt an toàn sau " +
-                    std::to_string(abortSec) + "s không có đầu ra console";
+                const uint64_t abortSec = std::max<uint64_t>(1ULL, (checkedAt - lastOutput) / 1000ULL);
+                const auto cause = cpuActive ? WatchdogState::ConsoleTimeout
+                                             : WatchdogState::KernelHangDetected;
+                state_ = cause;
+                statusMessageVi_ = cpuActive
+                    ? "Hết thời gian chờ console (CPU vẫn hoạt động) - Đã ngắt an toàn sau "
+                    : "VM ĐÃ TREO (Kernel Hang) - Đã ngắt an toàn sau ";
+                statusMessageVi_ += std::to_string(abortSec) + "s không có đầu ra console";
                 if (!progressNote.empty()) {
                     statusMessageVi_ += " [" + progressNote + "]";
                 }
-                const std::string detail = statusMessageVi_ +
-                    " | Dòng kẹt cuối: " + (lastUartLine_.empty() ? "<chưa có UART>" : lastUartLine_);
+                std::string detail = statusMessageVi_;
+                if (lastVideoMs_ > lastUartMs_) {
+                    detail += " | Console: framebuffer";
+                } else if (!lastUartLine_.empty()) {
+                    detail += " | UART: " + lastUartLine_;
+                }
                 AbortCallback cb = abortCallback_;
+                running_.store(false);
                 lock.unlock();
                 DualLogger::instance().log(LogStream::UartKernel, "[WATCHDOG] " + detail);
                 DualLogger::instance().flush();
-                running_.store(false);
                 if (cb) {
-                    cb(WatchdogState::KernelHangDetected, detail);
+                    cb(cause, detail);
                 }
                 return;
             } else if (consoleSilence >= uartWarnMs_) {

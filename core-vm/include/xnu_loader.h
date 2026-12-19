@@ -120,6 +120,7 @@ struct LoadedXnuImage {
     std::string wdtClockIdsStr;
     uint64_t wdtClockBeforeHz = 0;
     uint64_t wdtClockAfterHz = 0;
+    uint64_t sepFirmwarePhys = 0;
     uint64_t sepRegPhys = 0;
     uint32_t sepRxIrq = 0;
     uint64_t aesRegPhys = 0, aesRegSize = 0;

@@ -450,6 +450,7 @@ private:
                           uint64_t& outPa, uint32_t& outFsc, uint32_t* writeFault = nullptr) const;
     bool walkPageTables(uint64_t va, uint64_t ttbr, uint64_t tsz, uint32_t tgCode, bool isHighVa, uint64_t& outPa) const;
 
+    void initSepKey(bool allowCreate);
     void initAesUid();
     uint64_t readAesMmio(uint64_t offset, uint8_t sizeBytes);
     void writeAesMmio(uint64_t offset, uint64_t value, uint8_t sizeBytes);
@@ -461,7 +462,11 @@ private:
     D10ApSepRom sepRom_;
     uint64_t sepBase_ = 0;
     uint32_t sepRxIrq_ = 0;
-    bool sepMissingBackendLogged_ = false;
+    unsigned sepKeyStoreTraceCount_ = 0;
+    unsigned sepUnsupportedMask_ = 0;
+    std::atomic<bool> keyStoreBlocked_{false};
+    std::array<uint8_t, 32> sepKey_{};
+    bool sepKeyPresent_ = false;
 
     uint64_t aesBase_ = 0, aesSize_ = 0;
     uint32_t aesIrq_ = 0;
@@ -586,6 +591,10 @@ private:
     std::atomic<bool> springBoardReady_{false};
     void noteFramebufferWrite(uint64_t offset);
     bool videoConsole_ = false;
+    void observeBootWrite(const Arm64VcpuState& cpu);
+    std::atomic<unsigned> cleanChecks_{0};
+    std::atomic<bool> sepOpenFailed_{false};
+    std::atomic<bool> enteredMkb_{false};
     std::atomic<bool> guestOwnsFramebuffer_{false};
     std::atomic<bool> displayAsleep_{false};
     std::atomic<uint32_t> guestVolumePercent_{65};

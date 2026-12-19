@@ -17,7 +17,8 @@ enum class WatchdogState : int32_t {
     KernelHangDetected = 3,
     GpuStallDetected = 4,
     KernelPanicSafeMode = 5,
-    SpringBoardActive = 6
+    SpringBoardActive = 6,
+    ConsoleTimeout = 7
 };
 
 struct WatchdogSnapshot {
@@ -68,6 +69,7 @@ public:
                uint64_t uartProgressHangMs = 0ULL,
                ProgressCallback onCheckProgress = nullptr,
                uint64_t userspaceProgressHangMs = 0ULL);
+    void requestStop(); // Cancel monitoring without joining the worker.
     void stop();
 
     void onUartLine(const std::string& line);

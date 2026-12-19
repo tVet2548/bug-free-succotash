@@ -1,5 +1,6 @@
 #include "hfs_data_seed.h"
 #include "d10ap_machine.h"
+#include "virtual_sep_key.h"
 #include "dual_logger.h"
 #include "sandbox_ffi.h"
 #include "vm_config.h"
@@ -643,9 +644,13 @@ bool D10ApMachine::start(const VmBootConfig& cfg) {
             markRamDirty(loadedKernel_.bootArgsPhys - kGuestDramBase, 0x4000U);
         }
         sepRom_ = {};
+        if (loadedKernel_.sepFirmwarePhys > kGuestDramBase) {
+            sepRom_.setStageOffset(static_cast<uint32_t>(loadedKernel_.sepFirmwarePhys - kGuestDramBase));
+        }
         sepBase_ = loadedKernel_.sepRegPhys;
         sepRxIrq_ = loadedKernel_.sepRxIrq;
-        sepMissingBackendLogged_ = false;
+        sepUnsupportedMask_ = 0;
+        sepKeyStoreTraceCount_ = 0;
         wdtRegs_.regs.fill(0U);
         wdtRegs_.initializedLogged = false;
         wdtRegs_.basePhys = (loadedKernel_.hasWdtNode && loadedKernel_.wdtRegPhys != 0ULL)
@@ -672,6 +677,7 @@ bool D10ApMachine::start(const VmBootConfig& cfg) {
         aesSize_ = loadedKernel_.aesRegSize;
         aesIrq_ = loadedKernel_.aesIrq;
     }
+    initSepKey(true);
     initAesUid();
     initHardwareFromDt();
 
@@ -745,6 +751,9 @@ bool D10ApMachine::start(const VmBootConfig& cfg) {
 }
 
 void D10ApMachine::stop() {
+    // A progress probe sees a stopped CPU as stalled. Cancel first, then
+    // join the watchdog only after the CPU and network workers have exited.
+    watchdog_.requestStop();
     running_.store(false);
     for (auto& t : vcpuWorkers_) {
         if (t.joinable()) t.join();
@@ -765,6 +774,8 @@ void D10ApMachine::stop() {
             ::close(rootfsFd_);
             rootfsFd_ = -1;
         }
+        sepKey_.fill(0);
+        sepKeyPresent_ = false;
         rootfsBytes_ = 0;
         slirpNicRegs_.stagedRxFrame.clear();
     }
@@ -894,7 +905,11 @@ bool D10ApMachine::runSlirpProbe(std::string& outSummary) {
 
 namespace {
 constexpr uint32_t kSnapshotMagic = 0x534E5031U; // "SNP1"
-constexpr uint32_t kSnapshotVersion = 7U;
+constexpr uint32_t kSnapshotVersion = 10U;
+constexpr size_t kV7MailboxBytes = 168;
+constexpr size_t kV8MailboxBytes = kV7MailboxBytes + 8;
+constexpr size_t kV9MailboxBytes = kV8MailboxBytes + 8;
+static_assert(sizeof(D10ApSepRom) == kV9MailboxBytes + 16);
 
 struct SnapshotFileHeader {
     uint32_t magic = kSnapshotMagic;
@@ -1106,7 +1121,11 @@ SnapshotResult D10ApMachine::loadSnapshot(const std::string& snapshotPath, const
     const size_t headerBytes = (hdr.version == 3U) ? v3Size :
                                (hdr.version == 4U) ? v4Size :
                                (hdr.version == 5U) ? offsetof(SnapshotFileHeader, mode) :
-                               (hdr.version == 6U) ? offsetof(SnapshotFileHeader, sepBase) : sizeof(hdr);
+                               (hdr.version == 6U) ? offsetof(SnapshotFileHeader, sepBase) :
+                               (hdr.version == 7U) ? offsetof(SnapshotFileHeader, sepRom) + kV7MailboxBytes :
+                               (hdr.version == 8U) ? offsetof(SnapshotFileHeader, sepRom) + kV8MailboxBytes :
+                               (hdr.version == 9U) ? offsetof(SnapshotFileHeader, sepRom) + kV9MailboxBytes :
+                               sizeof(hdr);
     if (in.good() && headerBytes > v3Size) {
         in.read(reinterpret_cast<char*>(&hdr) + v3Size, headerBytes - v3Size);
     }
@@ -1117,6 +1136,8 @@ SnapshotResult D10ApMachine::loadSnapshot(const std::string& snapshotPath, const
         (hdr.aesSize != 0 && (hdr.aesBase < kD10ApSocMmioBase ||
          hdr.aesBase >= kD10ApSocMmioEnd || hdr.aesSize > kD10ApSocMmioEnd - hdr.aesBase)) ||
         !hdr.sepRom.valid() ||
+        (hdr.sepRom.stagingOffset() && (!hdr.sepBase || (hdr.sepRom.stagingOffset() & 0x3fffU) ||
+         hdr.sepRom.stagingOffset() > kVmMaxGuestRamBytes - 0x900000ULL)) ||
         (hdr.sepBase != 0 && (hdr.sepBase < kD10ApSocMmioBase ||
          hdr.sepBase > kD10ApSocMmioEnd - 0x4040 || hdr.sepRxIrq == 0 || hdr.sepRxIrq >= 256)) ||
         hdr.videoConsole > 1U || hdr.slowBoot > 1U || hdr.guestTicks > UINT64_MAX / 2U ||
@@ -1238,7 +1259,8 @@ SnapshotResult D10ApMachine::loadSnapshot(const std::string& snapshotPath, const
         sepBase_ = hdr.sepBase;
         sepRxIrq_ = hdr.sepRxIrq;
         sepRom_ = hdr.sepRom;
-        sepMissingBackendLogged_ = false;
+        sepUnsupportedMask_ = 0;
+        sepKeyStoreTraceCount_ = 0;
         syncSepRxIrqLocked();
         aic_.targetCpu.fill(1U);
         aic_.numExtInts = 256U;
@@ -1259,6 +1281,7 @@ SnapshotResult D10ApMachine::loadSnapshot(const std::string& snapshotPath, const
         aesIrq_ = hdr.aesIrq;
     }
     openStorageBackingFiles();
+    initSepKey(false);
     initAesUid();
     initHardwareFromDt();
     paravirtStubs_.reset(cfg.dummyStubsEnabled, cfg.hostWifiSlirp);
@@ -2124,6 +2147,11 @@ static bool prepareRestoreFstab(std::array<uint8_t, 4096>& leaf) {
 }
 
 uint32_t D10ApMachine::build4kGptViewLocked() {
+    auto crc = [](const uint8_t* p, size_t n) {
+        uint32_t c = 0xFFFFFFFFU;
+        while (n--) { c ^= *p++; for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xEDB88320U & (0U - (c & 1U))); }
+        return ~c;
+    };
     auto le = [](const uint8_t* p, int n) { uint64_t v = 0; while (n-- > 0) v = (v << 8) | p[n]; return v; };
     auto put = [](uint8_t* p, uint64_t v, int n) { for (int i = 0; i < n; ++i) p[i] = static_cast<uint8_t>(v >> (8 * i)); };
     // On-disk (mixed-endian) type GUIDs.
@@ -2228,6 +2256,49 @@ uint32_t D10ApMachine::build4kGptViewLocked() {
                 const auto first = (cursor * kS + fstabBlock - src[i].fileOff) / 512;
                 for (size_t j = 0; j < 8; ++j)
                     std::memcpy(cowBlocks_[first + j].data(), leaf.data() + 512 * j, 512);
+
+                // Optional 15G77 read-only projection, generated by prepare_sep_overlay.py.
+                // Use fixed destinations, never offsets supplied by the sidecar.
+                std::string path;
+                if (resolveHostPathInSandbox("firmware/sep-15g77.overlay", path)) {
+                    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
+                    if (fd >= 0) {
+                        constexpr size_t page = 4096;
+                        constexpr size_t bytes = 2813952;
+                        constexpr uint64_t directory = 0xc4201000, records = 0x667a5000;
+                        constexpr uint64_t payload = 0xf3d94000;
+                        std::vector<uint8_t> image(bytes);
+                        struct stat info{};
+                        const bool complete = ::fstat(fd, &info) == 0 && S_ISREG(info.st_mode) &&
+                            info.st_size == bytes && ::pread(fd, image.data(), bytes, 0) == bytes;
+                        ::close(fd);
+                        // CRCs identify this layout and detect damaged copies. The
+                        // generator verifies the full disk and firmware SHA-256.
+                        auto matches = [&](uint64_t at, uint32_t expected) {
+                            std::array<uint8_t, page> block{};
+                            return ::pread(rootfsFd_, block.data(), page, at) == page &&
+                                   crc(block.data(), page) == expected;
+                        };
+                        bool valid = complete && crc(image.data(), bytes) == 0x21188cd3U &&
+                            matches(directory, 0x34cfcc23U) && matches(records, 0xa4253e04U);
+                        std::array<uint8_t, page> blank{};
+                        for (size_t j = 0; valid && j < bytes - 2 * page; j += page) {
+                            valid = ::pread(rootfsFd_, blank.data(), page, payload + j) == page &&
+                                std::all_of(blank.begin(), blank.end(), [](uint8_t v) { return !v; });
+                        }
+                        if (valid) {
+                            for (size_t j = 0; j < bytes; j += 512) {
+                                const auto offset = j < page ? directory + j :
+                                    j < 2 * page ? records + j - page : payload + j - 2 * page;
+                                const auto sector = (cursor * kS + offset - src[i].fileOff) / 512;
+                                std::memcpy(cowBlocks_[sector].data(), image.data() + j, 512);
+                            }
+                        }
+                        DualLogger::instance().log(LogStream::UartKernel, valid
+                            ? "[SEP_FW] Mounted 15G77 virtual /usr/standalone/firmware/sep-firmware.img4"
+                            : "[SEP_FW] Ignoring incompatible 15G77 overlay or disk");
+                    }
+                }
             }
         }
         const bool hfs = std::memcmp(src[i].ent, kHfs, 16) == 0, apfs = std::memcmp(src[i].ent, kApfs, 16) == 0;
@@ -2237,11 +2308,6 @@ uint32_t D10ApMachine::build4kGptViewLocked() {
         cursor += lbas;
     }
     const uint64_t total = cursor + 5U; // + 4 backup entry sectors + backup header
-    auto crc = [](const uint8_t* p, size_t n) {
-        uint32_t c = 0xFFFFFFFFU;
-        while (n--) { c ^= *p++; for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xEDB88320U & (0U - (c & 1U))); }
-        return ~c;
-    };
     auto header = [&](uint64_t self, uint64_t other, uint64_t entLba) {
         std::vector<uint8_t> g(kS, 0);
         std::memcpy(g.data(), "EFI PART", 8);
@@ -4286,6 +4352,19 @@ void transformAesBlock(AesBlock& block, const AesSchedule& keys, int rounds, boo
 }
 } // namespace
 
+void D10ApMachine::initSepKey(bool allowCreate) {
+    sepKey_.fill(0);
+    sepKeyPresent_ = false;
+    if (!sepBase_) return;
+    const std::string directory = config_.sandboxRoot + "/sep-state";
+    const bool directoryReady = !allowCreate || ::mkdir(directory.c_str(), 0700) == 0 || errno == EEXIST;
+    sepKeyPresent_ = directoryReady &&
+        loadOrCreateVirtualSepKey(directory, sepKey_, "sep-key-v1.bin", allowCreate);
+    DualLogger::instance().log(LogStream::UartKernel, sepKeyPresent_ ?
+        "[SEP_STATE] Virtual key loaded" :
+        "[SEP_STATE] Virtual key unavailable; check private state directory");
+}
+
 void D10ApMachine::initAesUid() {
     aesUidPresent_ = false;
     aesUid_.fill(0);
@@ -4756,12 +4835,73 @@ void D10ApMachine::writePhysicalAtPa(uint64_t paddr, uint64_t value, uint8_t siz
         bool report = false;
         {
             std::lock_guard<std::mutex> lock(stateMutex_);
-            const auto result = sepRom_.write(paddr - sepBase_, value, sizeBytes);
+            auto result = sepRom_.write(paddr - sepBase_, value, sizeBytes);
+            const auto request = sepRom_.lastCommand();
+            const uint64_t stage = sepRom_.stagingOffset();
+            // Match the exact IM4P that 15G77 copied to SEPFW. This is a
+            // layout fingerprint, not authentication or execution of sepOS.
+            constexpr size_t componentBytes = 2801807;
+            if (result == D10ApSepRom::WriteResult::Unsupported &&
+                D10ApSepRom::endpoint(request) == D10ApSepRom::kRomEndpoint &&
+                D10ApSepRom::opcode(request) == D10ApSepRom::kBootTz0 &&
+                !sepRom_.accepted() && stage && stage + componentBytes <= guestRamSize_) {
+                uint32_t checksum = 0xffffffffU;
+                for (size_t i = 0; i < componentBytes; ++i)
+                    checksum = crc32UpdateWord(checksum, guestRam_[stage + i], 1, false);
+                if (~checksum == 0xa6196f7dU) result = sepRom_.acceptStagedTz0();
+                if (result == D10ApSepRom::WriteResult::RomReply)
+                    DualLogger::instance().log(LogStream::UartKernel,
+                        "[SEP_ROM] BOOT_TZ0: modeled D10 ROM handoff, sepOS not executing");
+            }
+            if (result == D10ApSepRom::WriteResult::RomReply &&
+                D10ApSepRom::opcode(request) == D10ApSepRom::kStart) {
+                DualLogger::instance().log(LogStream::UartKernel,
+                    "[SEP_ROM] START: modeled control transport only; sepOS not executing");
+            } else if (result == D10ApSepRom::WriteResult::BufferMapped) {
+                char line[128];
+                std::snprintf(line, sizeof(line), "[SEP_ROM] L4 buffer PA=0x%llx bytes=%u",
+                    static_cast<unsigned long long>(sepRom_.sharedAddress()), D10ApSepRom::kSharedBytes);
+                DualLogger::instance().log(LogStream::UartKernel, line);
+                const uint64_t offset = sepRom_.sharedAddress() - kGuestDramBase;
+                if (offset + D10ApSepRom::kSharedBytes <= guestRamSize_ &&
+                    sepRom_.startControl(guestRam_ + offset, D10ApSepRom::kSharedBytes))
+                    DualLogger::instance().log(LogStream::UartKernel,
+                        "[SEP_CTRL] Virtual transfer service active; no sepOS execution");
+            } else if (result == D10ApSepRom::WriteResult::ModeReply) {
+                DualLogger::instance().log(LogStream::UartKernel,
+                    "[SEP_CTRL] Security mode query: virtual SEP, no hardware capabilities");
+            } else if (result == D10ApSepRom::WriteResult::ControlReply) {
+                char line[100];
+                std::snprintf(line, sizeof(line), "[SEP_CTRL] registered target=0x%02x opcode=0x%02x",
+                              unsigned(request >> 24) & 255U, unsigned(D10ApSepRom::opcode(request)));
+                DualLogger::instance().log(LogStream::UartKernel, line);
+            }
             syncSepRxIrqLocked();
-            if (result == D10ApSepRom::WriteResult::Unsupported && !sepMissingBackendLogged_) {
-                sepMissingBackendLogged_ = true;
-                unsupported = sepRom_.lastCommand();
-                report = true;
+            if (result == D10ApSepRom::WriteResult::Unsupported) {
+                D10ApSepRom::KeyStoreHeader header{};
+                if (sepRom_.decodeKeyStoreHeader(header)) {
+                    keyStoreBlocked_ = true;
+                    // Distinguish repeated mailbox writes from guest-side timeout
+                    // messages. Limit UART traffic independently of other endpoints.
+                    constexpr unsigned traceLimit = 8;
+                    if (sepKeyStoreTraceCount_ < traceLimit) {
+                        char line[160];
+                        const auto count = ++sepKeyStoreTraceCount_;
+                        std::snprintf(line, sizeof(line),
+                            "[SEP_CTRL] unsupported KeyStore #%u endpoint=0x12 opcode=0x%02x "
+                            "tag=0x%02x inputBytes=%u%s", count, header.opcode, header.tag,
+                            header.inputBytes, count == traceLimit ? " (trace limit)" : "");
+                        DualLogger::instance().log(LogStream::UartKernel, line);
+                    }
+                } else {
+                    const auto ep = D10ApSepRom::endpoint(request);
+                    const unsigned category = ep == 0 ? 1U : ep == 0x12 ? 2U : 4U;
+                    if (!(sepUnsupportedMask_ & category)) {
+                        sepUnsupportedMask_ |= category;
+                        unsupported = request;
+                        report = true;
+                    }
+                }
             }
         }
         if (report) {
@@ -5141,7 +5281,21 @@ bool D10ApMachine::writePhysical128Checked(uint64_t addr, uint64_t lo, uint64_t 
     return true;
 }
 
+static const char* watchdogTraceTag(WatchdogState state) {
+    switch (state) {
+        case WatchdogState::ConsoleTimeout: return "WATCHDOG_CONSOLE_TIMEOUT";
+        case WatchdogState::KernelHangDetected: return "WATCHDOG_KERNEL_HANG";
+        case WatchdogState::GpuStallDetected: return "WATCHDOG_GPU_STALL";
+        case WatchdogState::KernelPanicSafeMode: return "WATCHDOG_KERNEL_PANIC";
+        default: return "WATCHDOG_STOP";
+    }
+}
+
 void D10ApMachine::startWatchdogMonitor(bool springBoardActive) {
+    cleanChecks_ = 0;
+    sepOpenFailed_ = false;
+    enteredMkb_ = false;
+    keyStoreBlocked_ = false;
     watchdogLastInsns_.store(insnCount_.load(std::memory_order_relaxed), std::memory_order_relaxed);
     watchdogLastSampleMs_.store(steadyNowMs(), std::memory_order_relaxed);
     watchdogSamples_.takePeak();
@@ -5152,7 +5306,7 @@ void D10ApMachine::startWatchdogMonitor(bool springBoardActive) {
     }
 
     watchdog_.start(
-        [this](WatchdogState /*st*/, const std::string& reason) {
+        [this](WatchdogState state, const std::string& reason) {
             if (fatalHaltTriggered_.load()) {
                 return;
             }
@@ -5170,7 +5324,7 @@ void D10ApMachine::startWatchdogMonitor(bool springBoardActive) {
                     std::lock_guard<std::mutex> lock(stateMutex_);
                     snap = vcpu0Snapshot_;
                 }
-                dumpLastTraceToLogger("WATCHDOG_KERNEL_HANG", snap);
+                dumpLastTraceToLogger(watchdogTraceTag(state), snap);
             }
         },
         kWatchdogUartWarnMs,
@@ -5196,6 +5350,9 @@ void D10ApMachine::startWatchdogMonitor(bool springBoardActive) {
                           "%.1f MIPS, peak %u unique PCs%s",
                           mips, uniqPcs, wfi ? ", WFI" : "");
             outProgressNote = noteBuf;
+            if (sepOpenFailed_.load()) outProgressNote += ", SEP: không mở được sep-firmware.img4";
+            if (enteredMkb_.load()) outProgressNote += ", đã vào MKB_INIT";
+            if (keyStoreBlocked_.load()) outProgressNote += ", SEP: chưa hỗ trợ AppleKeyStore";
             return BootProgressSamples::isProgress(deltaInsns, uniqPcs);
         },
         kWatchdogUserspaceProgressHangMs);
@@ -5552,7 +5709,7 @@ void D10ApMachine::runCpuLoop(uint32_t cpuIdx) {
             vcpu0Snapshot_.tlb = nullptr;
         }
         if (traceDumpRequested_.load() && !traceDumped_.exchange(true)) {
-            dumpLastTraceToLogger("WATCHDOG_KERNEL_HANG", cpu);
+            dumpLastTraceToLogger(watchdogTraceTag(watchdog_.snapshot().state), cpu);
         }
     }
     insnCount_.fetch_add(localExecuted & 0xFFFU, std::memory_order_relaxed);
@@ -5578,6 +5735,29 @@ std::string D10ApMachine::readGuestCString(uint64_t va, const Arm64VcpuState& cp
         }
     }
     return out;
+}
+
+// With serial=0 the guest writes its boot diagnostics only to the display.
+// Observe the 15G77 write_nocancel requests before normal exception dispatch.
+// Only emit known markers; never log arbitrary buffers or feed the watchdog.
+void D10ApMachine::observeBootWrite(const Arm64VcpuState& cpu) {
+    if ((cpu.x[0] != 1 && cpu.x[0] != 2) || cpu.x[2] < 16 ||
+        enteredMkb_.load() || springBoardReady_.load()) return;
+    // readGuestCString renders a trailing newline as a space.
+    auto line = readGuestCString(cpu.x[1], cpu, std::min<uint64_t>(cpu.x[2], 96));
+    if (!line.empty() && line.back() == ' ') line.pop_back();
+    const char* marker = nullptr;
+    if (line == "QUICKCHECK ONLY; FILESYSTEM CLEAN" && cleanChecks_.load() < 2) {
+        if (cleanChecks_.fetch_add(1) < 2) marker = "QUICKCHECK ONLY; FILESYSTEM CLEAN";
+    } else if (line == "init_data_protection: can't open '/usr/standalone/firmware/sep-firmware.img4'" &&
+               !sepOpenFailed_.exchange(true)) {
+        marker = "init_data_protection: can't open '/usr/standalone/firmware/sep-firmware.img4'";
+    } else if (line == "****** IN MKB_INIT ****" && !enteredMkb_.exchange(true)) {
+        marker = "IN MKB_INIT";
+    }
+    if (marker) {
+        DualLogger::instance().log(LogStream::UartKernel, std::string("[BOOT_WRITE] ") + marker);
+    }
 }
 
 void D10ApMachine::raiseSynchronousException(Arm64VcpuState& cpu, uint32_t ec, uint32_t iss,
@@ -6584,6 +6764,7 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
             cpu.lastTrapPanic = panicStr;
             cpu.inEarlyTrapDispatch = true;
             if (isSvc) {
+                if (videoConsole_ && cpu.userMode && cpu.x[16] == 397) observeBootWrite(cpu);
                 raiseSynchronousException(cpu, 0x15U, imm16, nextPc, 0ULL);
             } else if (isBrk) {
                 raiseSynchronousException(cpu, 0x3CU, imm16, cpu.pc, 0ULL);

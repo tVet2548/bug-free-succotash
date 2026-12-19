@@ -1,0 +1,75 @@
+<!-- coderabbit-ai-generated:v1 -->
+
+# SEP progress
+
+## Phase 0 — map
+
+- **Done:** Inspected the current working tree at base commit `3d5fea4cfa128b8e8071b904f0b7297bfb30308d`. The paths below include existing uncommitted work.
+- Mailbox registers, control messages, transfer registration, and endpoint decoding: `core-vm/include/d10ap_sep_rom.h`.
+- MMIO dispatch and bounded endpoint 0x12 diagnostics: `core-vm/src/d10ap_machine.cpp`. Unsupported requests do not receive a fabricated response.
+- Key persistence helper: `core-vm/include/virtual_sep_key.h`. Cold boot currently calls it and discards the key; snapshot restore does not call it.
+- UART stream: `core-vm/src/dual_logger.cpp` writes `logs/uart_kernel.log` under the VM sandbox. The current diagnostic logs 100 raw bytes when available; these may contain sensitive data.
+- Snapshot code: `core-vm/src/d10ap_machine.cpp` serializes the mailbox in `snapshot.vm`; VM sandbox storage normally uses Android external files.
+- **Blocked:** No saved trace contains the actual 100-byte request payload. The 100-byte length comes from the mailbox header.
+- **Next:** Persist and load the virtual key on cold boot and restore; remove or gate raw payload logging.
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:a60630d406839eace49103b550f1f2d5350dafc5d5a0b9fcf5c9ed103dba89a5 -->
+
+## Phase 1 — persistent key and tracing
+
+- **Done:** Cold boot loads or creates a CSPRNG key in `sep-state/sep-key-v1.bin`; restore reads an existing key without replacing a missing one. The key is retained in VM memory and cleared on stop. Raw payload logging was removed; bounded header diagnostics remain.
+- **Blocked:** The key is stored in a separate state file, not embedded or bound to `snapshot.vm`; a snapshot may be restored with a different key. Key availability currently only logs an error because the keystore backend is absent. The Android sandbox normally uses external storage; its permissions and hard-link support have not been validated for this helper.
+- **Next:** Test persistence and restore behavior; bind snapshot identity before using the key for guest data.
+
+
+<!-- /coderabbit-ai-generated:v1 -->
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:774c0da02b36410b43fe0837ddf72fcb5ebfd3e9076da9ac6496b0c18f1ff00e -->
+
+## Phase 2 — endpoint 0x12 layout
+
+- **Done:** Mapped the captured mailbox header and inspected the local kernel archive's strings and top-level symbol table; documented evidence in `docs/sep_0x12.md`.
+- **Blocked:** The eight request bodies are absent from the saved logs, the public XNU header does not define the wire format, and this limited binary inspection did not recover a schema or successful reply.
+- **Next:** Capture synthetic guest requests privately and perform targeted driver analysis.
+
+
+<!-- /coderabbit-ai-generated:v1 -->
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:d04a5054cb154606dbb6cb2e05b44e39feb741b568e260cfb3961b072e4889ba -->
+
+## Phase 3 — proven handlers
+
+- **Blocked:** Phase 2 did not establish any keybag operation or reply layout. The existing mailbox returns an internal unsupported result and queues no SEP reply; the correct on-wire error format is unknown.
+- **Next:** Implement and validate parsing, key wrapping, and replies after the protocol is established. Do not infer a keybag operation from the transport opcode.
+
+
+<!-- /coderabbit-ai-generated:v1 -->
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:8dc24140ab0458b105c34ed47083fb888edf4887e483b4bd3e2cebe9adbb4518 -->
+
+## Phase 4 — unit tests
+
+- **Done:** Focused host test passed for key creation, reuse, missing key without creation, separate VMs, file mode, truncation, and symlink rejection. The full native `d10ap_verify` suite passed on Ubuntu x86_64.
+- **Blocked:** Parser and RFC 3394 wrap/unwrap tests require the missing handler. Android storage behavior, snapshot-to-key binding, and a real guest boot remain unverified.
+- **Next:** Add protocol tests when evidence supports an implementation.
+
+
+<!-- /coderabbit-ai-generated:v1 -->
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:bbbdf4dfcd0e206f13f63f691f83384c0c081fb06cc36442565637bb20b4f54a -->
+
+## Phase 5 — final report
+
+- **Done:** The investigation map, implementation checkpoint, protocol evidence, handler blocker, and tests were committed in sequence. Existing Android app edits were left uncommitted.
+- **Verified:** Host key helper tests and the native VM regression suite passed. The existing 80-second timeout evidence was reviewed; no new guest boot was run.
+- **Blocked:** Real SEP service, keybag creation and loading, a proven response format, snapshot-to-key identity binding, Android storage compatibility, and SpringBoard boot remain unverified. No APK was built.
+- **Next:** Capture and analyze a synthetic request and its response privately, bind snapshots to their virtual key, then implement and test only proven service operations.
+
+
+<!-- /coderabbit-ai-generated:v1 -->

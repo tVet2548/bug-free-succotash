@@ -1,0 +1,1598 @@
+diff --git a/PROGRESS.md b/PROGRESS.md
+new file mode 100644
+index 0000000..320d237
+--- /dev/null
++++ b/PROGRESS.md
+@@ -0,0 +1,75 @@
++<!-- coderabbit-ai-generated:v1 -->
++
++# SEP progress
++
++## Phase 0 — map
++
++- **Done:** Inspected the current working tree at base commit `3d5fea4cfa128b8e8071b904f0b7297bfb30308d`. The paths below include existing uncommitted work.
++- Mailbox registers, control messages, transfer registration, and endpoint decoding: `core-vm/include/d10ap_sep_rom.h`.
++- MMIO dispatch and bounded endpoint 0x12 diagnostics: `core-vm/src/d10ap_machine.cpp`. Unsupported requests do not receive a fabricated response.
++- Key persistence helper: `core-vm/include/virtual_sep_key.h`. Cold boot currently calls it and discards the key; snapshot restore does not call it.
++- UART stream: `core-vm/src/dual_logger.cpp` writes `logs/uart_kernel.log` under the VM sandbox. The current diagnostic logs 100 raw bytes when available; these may contain sensitive data.
++- Snapshot code: `core-vm/src/d10ap_machine.cpp` serializes the mailbox in `snapshot.vm`; VM sandbox storage normally uses Android external files.
++- **Blocked:** No saved trace contains the actual 100-byte request payload. The 100-byte length comes from the mailbox header.
++- **Next:** Persist and load the virtual key on cold boot and restore; remove or gate raw payload logging.
++
++<!-- coderabbit-ai-generated:v1 -->
++
++<!-- coderabbit-ai-generated-section:v1:a60630d406839eace49103b550f1f2d5350dafc5d5a0b9fcf5c9ed103dba89a5 -->
++
++## Phase 1 — persistent key and tracing
++
++- **Done:** Cold boot loads or creates a CSPRNG key in `sep-state/sep-key-v1.bin`; restore reads an existing key without replacing a missing one. The key is retained in VM memory and cleared on stop. Raw payload logging was removed; bounded header diagnostics remain.
++- **Blocked:** The key is stored in a separate state file, not embedded or bound to `snapshot.vm`; a snapshot may be restored with a different key. Key availability currently only logs an error because the keystore backend is absent. The Android sandbox normally uses external storage; its permissions and hard-link support have not been validated for this helper.
++- **Next:** Test persistence and restore behavior; bind snapshot identity before using the key for guest data.
++
++
++<!-- /coderabbit-ai-generated:v1 -->
++<!-- coderabbit-ai-generated:v1 -->
++
++<!-- coderabbit-ai-generated-section:v1:774c0da02b36410b43fe0837ddf72fcb5ebfd3e9076da9ac6496b0c18f1ff00e -->
++
++## Phase 2 — endpoint 0x12 layout
++
++- **Done:** Mapped the captured mailbox header and inspected the local kernel archive's strings and top-level symbol table; documented evidence in `docs/sep_0x12.md`.
++- **Blocked:** The eight request bodies are absent from the saved logs, the public XNU header does not define the wire format, and this limited binary inspection did not recover a schema or successful reply.
++- **Next:** Capture synthetic guest requests privately and perform targeted driver analysis.
++
++
++<!-- /coderabbit-ai-generated:v1 -->
++<!-- coderabbit-ai-generated:v1 -->
++
++<!-- coderabbit-ai-generated-section:v1:d04a5054cb154606dbb6cb2e05b44e39feb741b568e260cfb3961b072e4889ba -->
++
++## Phase 3 — proven handlers
++
++- **Blocked:** Phase 2 did not establish any keybag operation or reply layout. The existing mailbox returns an internal unsupported result and queues no SEP reply; the correct on-wire error format is unknown.
++- **Next:** Implement and validate parsing, key wrapping, and replies after the protocol is established. Do not infer a keybag operation from the transport opcode.
++
++
++<!-- /coderabbit-ai-generated:v1 -->
++<!-- coderabbit-ai-generated:v1 -->
++
++<!-- coderabbit-ai-generated-section:v1:8dc24140ab0458b105c34ed47083fb888edf4887e483b4bd3e2cebe9adbb4518 -->
++
++## Phase 4 — unit tests
++
++- **Done:** Focused host test passed for key creation, reuse, missing key without creation, separate VMs, file mode, truncation, and symlink rejection. The full native `d10ap_verify` suite passed on Ubuntu x86_64.
++- **Blocked:** Parser and RFC 3394 wrap/unwrap tests require the missing handler. Android storage behavior, snapshot-to-key binding, and a real guest boot remain unverified.
++- **Next:** Add protocol tests when evidence supports an implementation.
++
++
++<!-- /coderabbit-ai-generated:v1 -->
++<!-- coderabbit-ai-generated:v1 -->
++
++<!-- coderabbit-ai-generated-section:v1:bbbdf4dfcd0e206f13f63f691f83384c0c081fb06cc36442565637bb20b4f54a -->
++
++## Phase 5 — final report
++
++- **Done:** The investigation map, implementation checkpoint, protocol evidence, handler blocker, and tests were committed in sequence. Existing Android app edits were left uncommitted.
++- **Verified:** Host key helper tests and the native VM regression suite passed. The existing 80-second timeout evidence was reviewed; no new guest boot was run.
++- **Blocked:** Real SEP service, keybag creation and loading, a proven response format, snapshot-to-key identity binding, Android storage compatibility, and SpringBoard boot remain unverified. No APK was built.
++- **Next:** Capture and analyze a synthetic request and its response privately, bind snapshots to their virtual key, then implement and test only proven service operations.
++
++
++<!-- /coderabbit-ai-generated:v1 -->
+\ No newline at end of file
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index f15f17b..7a76f22 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -6,6 +6,7 @@ plugins {
+ android {
+     namespace = "com.iosvm.u11plus"
+     compileSdk = 34
++    ndkVersion = "25.2.9519653"
+ 
+     defaultConfig {
+         applicationId = "com.iosvm.u11plus"
+diff --git a/app/src/main/java/com/iosvm/u11plus/VmDisplayActivity.kt b/app/src/main/java/com/iosvm/u11plus/VmDisplayActivity.kt
+index 0affc9c..0070f8a 100644
+--- a/app/src/main/java/com/iosvm/u11plus/VmDisplayActivity.kt
++++ b/app/src/main/java/com/iosvm/u11plus/VmDisplayActivity.kt
+@@ -515,8 +515,10 @@ class VmDisplayActivity : AppCompatActivity(), SurfaceHolder.Callback, Choreogra
+                 status.optLong("uartLinesEmitted"), status.optLong("instructionsExecuted") / 1_000_000L))
+             if (reason.isNotBlank()) {
+                 append("\n\n").append(reason)
+-            } else if (status.optInt("watchdogState") in 2..5) {
+-                append("\n\n").append(status.optString("watchdogMsg"))
++            } else {
++                when (status.optInt("watchdogState")) {
++                    in 2..5, 7 -> append("\n\n").append(status.optString("watchdogMsg"))
++                }
+             }
+             if (!verboseBoot && running && reason.isBlank()) {
+                 // Show the last significant guest event during long UART gaps.
+diff --git a/core-vm/include/d10ap_machine.h b/core-vm/include/d10ap_machine.h
+index 021d38d..98a4768 100644
+--- a/core-vm/include/d10ap_machine.h
++++ b/core-vm/include/d10ap_machine.h
+@@ -450,6 +450,7 @@ private:
+                           uint64_t& outPa, uint32_t& outFsc, uint32_t* writeFault = nullptr) const;
+     bool walkPageTables(uint64_t va, uint64_t ttbr, uint64_t tsz, uint32_t tgCode, bool isHighVa, uint64_t& outPa) const;
+ 
++    void initSepKey(bool allowCreate);
+     void initAesUid();
+     uint64_t readAesMmio(uint64_t offset, uint8_t sizeBytes);
+     void writeAesMmio(uint64_t offset, uint64_t value, uint8_t sizeBytes);
+@@ -461,7 +462,11 @@ private:
+     D10ApSepRom sepRom_;
+     uint64_t sepBase_ = 0;
+     uint32_t sepRxIrq_ = 0;
+-    bool sepMissingBackendLogged_ = false;
++    unsigned sepKeyStoreTraceCount_ = 0;
++    unsigned sepUnsupportedMask_ = 0;
++    std::atomic<bool> keyStoreBlocked_{false};
++    std::array<uint8_t, 32> sepKey_{};
++    bool sepKeyPresent_ = false;
+ 
+     uint64_t aesBase_ = 0, aesSize_ = 0;
+     uint32_t aesIrq_ = 0;
+@@ -586,6 +591,10 @@ private:
+     std::atomic<bool> springBoardReady_{false};
+     void noteFramebufferWrite(uint64_t offset);
+     bool videoConsole_ = false;
++    void observeBootWrite(const Arm64VcpuState& cpu);
++    std::atomic<unsigned> cleanChecks_{0};
++    std::atomic<bool> sepOpenFailed_{false};
++    std::atomic<bool> enteredMkb_{false};
+     std::atomic<bool> guestOwnsFramebuffer_{false};
+     std::atomic<bool> displayAsleep_{false};
+     std::atomic<uint32_t> guestVolumePercent_{65};
+diff --git a/core-vm/include/d10ap_sep_rom.h b/core-vm/include/d10ap_sep_rom.h
+index 93cd270..9ce0bbb 100644
+--- a/core-vm/include/d10ap_sep_rom.h
++++ b/core-vm/include/d10ap_sep_rom.h
+@@ -1,11 +1,15 @@
+ #pragma once
+ 
++#include "vm_config.h"
++
+ #include <array>
+ #include <cstdint>
++#include <cstddef>
++#include <cstring>
+ 
+ namespace iosvm {
+ 
+-// Only the D10 AP side of the SEP ROM mailbox is modeled here. The
++// Models the AP-facing ROM and mailbox transport only. The
+ // firmware, protected execution environment and keystore are separate.
+ struct D10ApSepRom {
+     static constexpr uint32_t kMaskSet = 0x4000;
+@@ -24,9 +28,17 @@ struct D10ApSepRom {
+     static constexpr uint8_t kPing = 1;
+     static constexpr uint8_t kGetStatus = 2;
+     static constexpr uint8_t kBootTz0 = 5;
++    static constexpr uint8_t kStart = 6;
++    static constexpr uint8_t kL4Info = 0xfe;
++    static constexpr uint8_t kSecurityMode = 0x14;
++    static constexpr uint8_t kSetBuffer = 0x20;
++    static constexpr uint32_t kSharedBytes = 128 * 1024;
+     static constexpr uint8_t kAck = 101;
+     static constexpr uint8_t kAckStatus = 102;
++    static constexpr uint8_t kAcceptTz0 = 105;
++    static constexpr uint8_t kAcceptImg4 = 106;
+     static constexpr uint32_t kWaitingInRom = 1;
++    static constexpr uint32_t kTz0Ready = 2;
+ 
+     static bool handles(uint64_t offset, uint8_t bytes) {
+         if (bytes == 8) return offset == kTxLow || offset == kRxLow;
+@@ -39,7 +51,7 @@ struct D10ApSepRom {
+         return false;
+     }
+ 
+-    enum class WriteResult { Register, RomReply, Unsupported, QueueFull };
++    enum class WriteResult { Register, RomReply, BufferMapped, ControlReply, ModeReply, Unsupported, QueueFull };
+ 
+     WriteResult write(uint64_t offset, uint64_t value, uint8_t bytes) {
+         if (!handles(offset, bytes)) return WriteResult::Register;
+@@ -78,27 +90,187 @@ struct D10ApSepRom {
+         return queued != 0 && (interruptMask & kRxNonEmptyMask) == 0;
+     }
+ 
++    // Firmware staging must be checked by the machine before acknowledging TZ0.
++    WriteResult acceptStagedTz0() {
++        if (endpoint(lastCommand_) != kRomEndpoint || opcode(lastCommand_) != kBootTz0 ||
++            (lastCommand_ >> 24U) != 0 || !stageOffset || tz0Accepted)
++            return WriteResult::Unsupported;
++        if (queued == replies.size()) return WriteResult::QueueFull;
++        enqueue((lastCommand_ & 0xffffU) | (uint64_t{kAcceptTz0} << 16U));
++        tz0Accepted = 1;
++        return WriteResult::RomReply;
++    }
++
++    void setStageOffset(uint32_t offset) { stageOffset = offset; }
++    uint32_t stagingOffset() const { return stageOffset; }
++    bool accepted() const { return tz0Accepted == 1; }
++
++    bool started() const { return transportStarted == 1; }
++    uint64_t sharedAddress() const { return uint64_t{sharedPage} << 12; }
++
++    // D10 15G77: six little-endian directory records, including the
++    // terminator. Check only metadata, never channel contents.
++    static bool hasD10Channels(const uint8_t* data, size_t length) {
++        if (!data || length != kSharedBytes) return false;
++        struct Channel { const char* tag; uint32_t bytes; };
++        constexpr Channel layout[] = {
++            {"CINP", 0x8000}, {"SNOC", 0x4000}, {"GUBD", 0x4000},
++            {"EROC", 0x4000}, {"CART", 0x8000}, {"llun", 0}
++        };
++        auto word = [](const uint8_t* p) {
++            return uint32_t{p[0]} | (uint32_t{p[1]} << 8) |
++                   (uint32_t{p[2]} << 16) | (uint32_t{p[3]} << 24);
++        };
++        uint32_t offset = 0x4000;
++        for (const auto& channel : layout) {
++            if (std::memcmp(data, channel.tag, 4) != 0 || word(data + 4) != channel.bytes ||
++                word(data + 8) != (channel.bytes ? offset : 0U) || word(data + 12) != 0)
++                return false;
++            offset += channel.bytes;
++            data += 16;
++        }
++        return offset == kSharedBytes;
++    }
++
++    // Start only the virtual control service. No keystore is attached.
++    bool startControl(const uint8_t* data, size_t length) {
++        if (!sharedPage || controlActive || queued == replies.size() ||
++            !hasD10Channels(data, length)) return false;
++        controlActive = 1;
++        enqueue(0x0d0000ULL); // EP0 NotifyOSActiveAsync
++        return true;
++    }
++
++    bool keyStoreBuffersReady() const {
++        return controlActive && transfers[1] > kAwaitingPage && transfers[2] > kAwaitingPage;
++    }
++
+     bool valid() const {
+-        return head < replies.size() && queued <= replies.size() &&
++        if (controlActive > 1 || (controlActive && !sharedPage)) return false;
++        for (size_t i = 0; i < transfers.size(); ++i) {
++            const auto page = transfers[i];
++            if (page && (!controlActive || (page != kAwaitingPage && !transferFits(i, page))))
++                return false;
++        }
++        if (transportStarted > 1 || (started() && !accepted()) ||
++            (sharedPage && (!started() || !bufferFits(sharedAddress())))) return false;
++        return tz0Accepted <= 1 && (!tz0Accepted || stageOffset) &&
++               head < replies.size() && queued <= replies.size() &&
+                (txControl & ~kEnabled) == 0 && (rxControl & ~kEnabled) == 0;
+     }
+ 
+     static uint8_t endpoint(uint64_t message) { return static_cast<uint8_t>(message); }
+     static uint8_t opcode(uint64_t message) { return static_cast<uint8_t>(message >> 16U); }
++    // 15G77 transport fields only. The opcode byte does not identify a
++    // MobileKeyBag selector. Never include transfer-buffer contents in logs.
++    struct KeyStoreHeader {
++        unsigned opcode;
++        unsigned tag;
++        unsigned inputBytes;
++    };
++
++    bool decodeKeyStoreHeader(KeyStoreHeader& header) const {
++        if (!keyStoreBuffersReady() || endpoint(lastCommand_) != 0x12) return false;
++        header = {opcode(lastCommand_), unsigned(lastCommand_ >> 8U) & 0x7fU,
++                  unsigned(lastCommand_ >> 48U)};
++        return true;
++    }
++
+     uint64_t lastCommand() const { return lastCommand_; }
+ 
+ private:
++    bool bufferFits(uint64_t pa) const {
++        const uint64_t stage = kGuestDramBase + stageOffset;
++        // AppleSEPSharedMemoryBuffer::createWithChannels (15G77) requires
++        // the first and last byte to be in the same 2 MiB window.
++        constexpr uint64_t window = 1ULL << 21;
++        return pa % window <= window - kSharedBytes &&
++               pa >= kGuestDramBase && pa <= kGuestDramBase + kVmMaxGuestRamBytes - kSharedBytes &&
++               (pa + kSharedBytes <= stage || pa >= stage + 0x900000ULL);
++    }
++
++    void enqueue(uint64_t reply) {
++        replies[(head + queued) % replies.size()] = reply;
++        ++queued;
++    }
++
++    static constexpr uint32_t kTransferBytes = 0x4000;
++    static constexpr uint32_t kAwaitingPage = 1; // below the first guest DRAM page
++
++    bool transferFits(size_t slot, uint32_t page) const {
++        const uint64_t pa = uint64_t{page} << 12;
++        const uint64_t stage = kGuestDramBase + stageOffset;
++        if ((pa % kTransferBytes) || pa < kGuestDramBase ||
++            pa > kGuestDramBase + kVmMaxGuestRamBytes - kTransferBytes ||
++            (pa < stage + 0x900000ULL && pa + kTransferBytes > stage) ||
++            (pa < sharedAddress() + kSharedBytes && pa + kTransferBytes > sharedAddress()))
++            return false;
++        for (size_t i = 0; i < transfers.size(); ++i)
++            if (slot != i && page == transfers[i]) return false;
++        return true;
++    }
++
++    WriteResult registerTransfer(uint8_t op, uint8_t target, uint32_t value, uint64_t tag) {
++        // 15G77 sets the out-of-line size in bytes, then the 4 KiB page.
++        constexpr uint8_t inAddr = 2, outAddr = 3, inSize = 4, outSize = 5;
++        if (op < inAddr || op > outSize) return WriteResult::Unsupported;
++        const bool output = op == outAddr || op == outSize;
++        if (target != 0x12 && !(target == 1 && output)) return WriteResult::Unsupported;
++        const size_t slot = target == 1 ? 0 : (output ? 2 : 1);
++        auto& page = transfers[slot];
++        const bool sizeRequest = op == inSize || op == outSize;
++        if (sizeRequest ? (value != kTransferBytes || page != 0)
++                        : (page != kAwaitingPage || !transferFits(slot, value)))
++            return WriteResult::Unsupported;
++        if (queued == replies.size()) return WriteResult::QueueFull;
++        page = sizeRequest ? kAwaitingPage : value;
++        enqueue(tag); // EP0, same tag, zero status
++        return WriteResult::ControlReply;
++    }
++
+     WriteResult command(uint64_t message) {
+         lastCommand_ = message;
+         const auto op = opcode(message);
++        // The D10 driver supplies physical 4 KiB page numbers on the wire,
++        // even though its XNU virtual memory page size is 16 KiB.
++        const auto page = static_cast<uint32_t>(message >> 32);
++        const auto param = static_cast<uint8_t>(message >> 24);
++        const uint64_t address = uint64_t{page} << 12;
++        if (controlActive && endpoint(message) == 0) {
++            const auto tag = message & 0xff00U;
++            if (op == kSecurityMode) {
++                // EP0 query has no arguments. The virtual SEP advertises
++                // no hardware security features, independently of AP flags.
++                if (param || page) return WriteResult::Unsupported;
++                if (queued == replies.size()) return WriteResult::QueueFull;
++                enqueue(tag);
++                return WriteResult::ModeReply;
++            }
++            return registerTransfer(op, param, page, tag);
++        }
++        if (endpoint(message) == kRomEndpoint && op == kStart) {
++            if (!accepted() || started() || param || address != kGuestDramBase + stageOffset)
++                return WriteResult::Unsupported;
++            if (queued == replies.size()) return WriteResult::QueueFull;
++            // 15G77 distinguishes image receipt from a ping. This models
++            // the ROM reply only; it does not indicate sepOS is running.
++            enqueue((message & 0xffffU) | (uint64_t{kAcceptImg4} << 16));
++            transportStarted = 1;
++            return WriteResult::RomReply;
++        }
++        if (endpoint(message) == kL4Info && op == kSetBuffer) {
++            if (!started() || param || !bufferFits(address) || (sharedPage && page != sharedPage))
++                return WriteResult::Unsupported;
++            sharedPage = page;
++            return WriteResult::BufferMapped;
++        }
+         if (endpoint(message) != kRomEndpoint || (op != kPing && op != kGetStatus)) {
+             return WriteResult::Unsupported;
+         }
+         if (queued == replies.size()) return WriteResult::QueueFull;
+         const uint64_t kind = op == kPing ? kAck : kAckStatus;
+-        const uint64_t data = op == kPing ? 0U : kWaitingInRom;
+-        replies[(head + queued) % replies.size()] = (message & 0xffffU) | (kind << 16U) | (data << 32U);
+-        ++queued;
++        const uint64_t data = op == kPing ? 0U : (accepted() ? kTz0Ready : kWaitingInRom);
++        enqueue((message & 0xffffU) | (kind << 16U) | (data << 32U));
+         return WriteResult::RomReply;
+     }
+ 
+@@ -111,6 +283,15 @@ private:
+     uint32_t txLow = 0;
+     uint32_t head = 0;
+     uint32_t queued = 0;
++    // Snapshot v8 adds these two words after the complete v7 mailbox.
++    uint32_t stageOffset = 0;
++    uint32_t tz0Accepted = 0;
++    // v9: page numbers, never host pointers.
++    uint32_t transportStarted = 0;
++    uint32_t sharedPage = 0;
++    // v10: EP1 output, EP18 input, EP18 output. Zero means unregistered.
++    uint32_t controlActive = 0;
++    std::array<uint32_t, 3> transfers{};
+ };
+ 
+ } // namespace iosvm
+diff --git a/core-vm/include/virtual_sep_key.h b/core-vm/include/virtual_sep_key.h
+new file mode 100644
+index 0000000..a961e09
+--- /dev/null
++++ b/core-vm/include/virtual_sep_key.h
+@@ -0,0 +1,103 @@
++#pragma once
++
++#include <array>
++#include <cerrno>
++#include <cstdint>
++#include <fcntl.h>
++#include <string>
++#include <sys/stat.h>
++#include <unistd.h>
++
++namespace iosvm {
++
++using VirtualSepKey = std::array<uint8_t, 32>;
++
++namespace sep_key_detail {
++
++inline bool transfer(int fd, VirtualSepKey& bytes, bool writing) {
++    size_t done = 0;
++    while (done < bytes.size()) {
++        const auto n = writing ? ::write(fd, bytes.data() + done, bytes.size() - done)
++                               : ::read(fd, bytes.data() + done, bytes.size() - done);
++        if (n < 0 && errno == EINTR) continue;
++        if (n <= 0) return false;
++        done += static_cast<size_t>(n);
++    }
++    return true;
++}
++
++} // namespace sep_key_detail
++
++// stateDir must be a caller-owned private directory, outside guest storage and
++// snapshots. Provision only when enabling the real virtual keystore backend.
++inline bool loadOrCreateVirtualSepKey(const std::string& stateDir, VirtualSepKey& key,
++                                     const std::string& stateFile = "sep-key-v1.bin",
++                                     bool allowCreate = true) {
++    // Do not retain a previous key if a reload fails.
++    key.fill(0);
++    // Only accept a single file name under the already validated directory.
++    if (stateDir.empty() || stateFile.empty() || stateFile == "." || stateFile == ".." ||
++        stateFile.find('/') != std::string::npos || stateFile.find('\0') != std::string::npos)
++        return false;
++    const int dir = ::open(stateDir.c_str(), O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC);
++    if (dir < 0) return false;
++    struct stat st{};
++    if (::fstat(dir, &st) != 0 || st.st_uid != ::geteuid() || (st.st_mode & 0077) != 0) {
++        ::close(dir);
++        return false;
++    }
++
++    auto readKey = [&]() {
++        const int fd = ::openat(dir, stateFile.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
++        if (fd < 0) return errno == ENOENT ? 0 : -1;
++        struct stat file{};
++        const bool valid = ::fstat(fd, &file) == 0 && S_ISREG(file.st_mode) &&
++                           file.st_uid == ::geteuid() && (file.st_mode & 0077) == 0 &&
++                           file.st_size == static_cast<off_t>(key.size()) &&
++                           sep_key_detail::transfer(fd, key, false);
++        ::close(fd);
++        return valid ? 1 : -1;
++    };
++
++    const int readResult = readKey();
++    bool ok = readResult == 1;
++    if (readResult == 0 && allowCreate) {
++        const int random = ::open("/dev/urandom", O_RDONLY | O_CLOEXEC);
++        if (random >= 0) {
++            VirtualSepKey nonce{};
++            const bool generated = sep_key_detail::transfer(random, key, false) &&
++                                   sep_key_detail::transfer(random, nonce, false);
++            ::close(random);
++            if (generated) {
++                // Publish the complete file atomically without overwriting a key
++                // created by another instance. All operations use the opened
++                // directory so a path rename cannot redirect the temporary file.
++                constexpr char hex[] = "0123456789abcdef";
++                std::string temp = ".sep-key-";
++                for (size_t i = 0; i < 16; ++i) {
++                    temp += hex[nonce[i] >> 4];
++                    temp += hex[nonce[i] & 0xf];
++                }
++                const int fd = ::openat(dir, temp.c_str(),
++                                        O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
++                if (fd >= 0) {
++                    const bool saved = sep_key_detail::transfer(fd, key, true) && ::fsync(fd) == 0;
++                    const bool closed = ::close(fd) == 0;
++                    if (saved && closed) {
++                        if (::linkat(dir, temp.c_str(), dir, stateFile.c_str(), 0) == 0) {
++                            ok = ::fsync(dir) == 0;
++                        } else if (errno == EEXIST) {
++                            ok = readKey() == 1 && ::fsync(dir) == 0;
++                        }
++                    }
++                    ::unlinkat(dir, temp.c_str(), 0);
++                }
++            }
++        }
++    }
++    ::close(dir);
++    if (!ok) key.fill(0);
++    return ok;
++}
++
++} // namespace iosvm
+diff --git a/core-vm/include/watchdog.h b/core-vm/include/watchdog.h
+index d0bcfb7..b02bb2e 100644
+--- a/core-vm/include/watchdog.h
++++ b/core-vm/include/watchdog.h
+@@ -17,7 +17,8 @@ enum class WatchdogState : int32_t {
+     KernelHangDetected = 3,
+     GpuStallDetected = 4,
+     KernelPanicSafeMode = 5,
+-    SpringBoardActive = 6
++    SpringBoardActive = 6,
++    ConsoleTimeout = 7
+ };
+ 
+ struct WatchdogSnapshot {
+@@ -68,6 +69,7 @@ public:
+                uint64_t uartProgressHangMs = 0ULL,
+                ProgressCallback onCheckProgress = nullptr,
+                uint64_t userspaceProgressHangMs = 0ULL);
++    void requestStop(); // Cancel monitoring without joining the worker.
+     void stop();
+ 
+     void onUartLine(const std::string& line);
+diff --git a/core-vm/include/xnu_loader.h b/core-vm/include/xnu_loader.h
+index 4d42cad..a1cf257 100644
+--- a/core-vm/include/xnu_loader.h
++++ b/core-vm/include/xnu_loader.h
+@@ -120,6 +120,7 @@ struct LoadedXnuImage {
+     std::string wdtClockIdsStr;
+     uint64_t wdtClockBeforeHz = 0;
+     uint64_t wdtClockAfterHz = 0;
++    uint64_t sepFirmwarePhys = 0;
+     uint64_t sepRegPhys = 0;
+     uint32_t sepRxIrq = 0;
+     uint64_t aesRegPhys = 0, aesRegSize = 0;
+diff --git a/core-vm/src/d10ap_machine.cpp b/core-vm/src/d10ap_machine.cpp
+index 9b4ce5f..60485c7 100644
+--- a/core-vm/src/d10ap_machine.cpp
++++ b/core-vm/src/d10ap_machine.cpp
+@@ -1,5 +1,6 @@
+ #include "hfs_data_seed.h"
+ #include "d10ap_machine.h"
++#include "virtual_sep_key.h"
+ #include "dual_logger.h"
+ #include "sandbox_ffi.h"
+ #include "vm_config.h"
+@@ -643,9 +644,13 @@ bool D10ApMachine::start(const VmBootConfig& cfg) {
+             markRamDirty(loadedKernel_.bootArgsPhys - kGuestDramBase, 0x4000U);
+         }
+         sepRom_ = {};
++        if (loadedKernel_.sepFirmwarePhys > kGuestDramBase) {
++            sepRom_.setStageOffset(static_cast<uint32_t>(loadedKernel_.sepFirmwarePhys - kGuestDramBase));
++        }
+         sepBase_ = loadedKernel_.sepRegPhys;
+         sepRxIrq_ = loadedKernel_.sepRxIrq;
+-        sepMissingBackendLogged_ = false;
++        sepUnsupportedMask_ = 0;
++        sepKeyStoreTraceCount_ = 0;
+         wdtRegs_.regs.fill(0U);
+         wdtRegs_.initializedLogged = false;
+         wdtRegs_.basePhys = (loadedKernel_.hasWdtNode && loadedKernel_.wdtRegPhys != 0ULL)
+@@ -672,6 +677,7 @@ bool D10ApMachine::start(const VmBootConfig& cfg) {
+         aesSize_ = loadedKernel_.aesRegSize;
+         aesIrq_ = loadedKernel_.aesIrq;
+     }
++    initSepKey(true);
+     initAesUid();
+     initHardwareFromDt();
+ 
+@@ -745,6 +751,9 @@ bool D10ApMachine::start(const VmBootConfig& cfg) {
+ }
+ 
+ void D10ApMachine::stop() {
++    // A progress probe sees a stopped CPU as stalled. Cancel first, then
++    // join the watchdog only after the CPU and network workers have exited.
++    watchdog_.requestStop();
+     running_.store(false);
+     for (auto& t : vcpuWorkers_) {
+         if (t.joinable()) t.join();
+@@ -765,6 +774,8 @@ void D10ApMachine::stop() {
+             ::close(rootfsFd_);
+             rootfsFd_ = -1;
+         }
++        sepKey_.fill(0);
++        sepKeyPresent_ = false;
+         rootfsBytes_ = 0;
+         slirpNicRegs_.stagedRxFrame.clear();
+     }
+@@ -894,7 +905,11 @@ bool D10ApMachine::runSlirpProbe(std::string& outSummary) {
+ 
+ namespace {
+ constexpr uint32_t kSnapshotMagic = 0x534E5031U; // "SNP1"
+-constexpr uint32_t kSnapshotVersion = 7U;
++constexpr uint32_t kSnapshotVersion = 10U;
++constexpr size_t kV7MailboxBytes = 168;
++constexpr size_t kV8MailboxBytes = kV7MailboxBytes + 8;
++constexpr size_t kV9MailboxBytes = kV8MailboxBytes + 8;
++static_assert(sizeof(D10ApSepRom) == kV9MailboxBytes + 16);
+ 
+ struct SnapshotFileHeader {
+     uint32_t magic = kSnapshotMagic;
+@@ -1106,7 +1121,11 @@ SnapshotResult D10ApMachine::loadSnapshot(const std::string& snapshotPath, const
+     const size_t headerBytes = (hdr.version == 3U) ? v3Size :
+                                (hdr.version == 4U) ? v4Size :
+                                (hdr.version == 5U) ? offsetof(SnapshotFileHeader, mode) :
+-                               (hdr.version == 6U) ? offsetof(SnapshotFileHeader, sepBase) : sizeof(hdr);
++                               (hdr.version == 6U) ? offsetof(SnapshotFileHeader, sepBase) :
++                               (hdr.version == 7U) ? offsetof(SnapshotFileHeader, sepRom) + kV7MailboxBytes :
++                               (hdr.version == 8U) ? offsetof(SnapshotFileHeader, sepRom) + kV8MailboxBytes :
++                               (hdr.version == 9U) ? offsetof(SnapshotFileHeader, sepRom) + kV9MailboxBytes :
++                               sizeof(hdr);
+     if (in.good() && headerBytes > v3Size) {
+         in.read(reinterpret_cast<char*>(&hdr) + v3Size, headerBytes - v3Size);
+     }
+@@ -1117,6 +1136,8 @@ SnapshotResult D10ApMachine::loadSnapshot(const std::string& snapshotPath, const
+         (hdr.aesSize != 0 && (hdr.aesBase < kD10ApSocMmioBase ||
+          hdr.aesBase >= kD10ApSocMmioEnd || hdr.aesSize > kD10ApSocMmioEnd - hdr.aesBase)) ||
+         !hdr.sepRom.valid() ||
++        (hdr.sepRom.stagingOffset() && (!hdr.sepBase || (hdr.sepRom.stagingOffset() & 0x3fffU) ||
++         hdr.sepRom.stagingOffset() > kVmMaxGuestRamBytes - 0x900000ULL)) ||
+         (hdr.sepBase != 0 && (hdr.sepBase < kD10ApSocMmioBase ||
+          hdr.sepBase > kD10ApSocMmioEnd - 0x4040 || hdr.sepRxIrq == 0 || hdr.sepRxIrq >= 256)) ||
+         hdr.videoConsole > 1U || hdr.slowBoot > 1U || hdr.guestTicks > UINT64_MAX / 2U ||
+@@ -1238,7 +1259,8 @@ SnapshotResult D10ApMachine::loadSnapshot(const std::string& snapshotPath, const
+         sepBase_ = hdr.sepBase;
+         sepRxIrq_ = hdr.sepRxIrq;
+         sepRom_ = hdr.sepRom;
+-        sepMissingBackendLogged_ = false;
++        sepUnsupportedMask_ = 0;
++        sepKeyStoreTraceCount_ = 0;
+         syncSepRxIrqLocked();
+         aic_.targetCpu.fill(1U);
+         aic_.numExtInts = 256U;
+@@ -1259,6 +1281,7 @@ SnapshotResult D10ApMachine::loadSnapshot(const std::string& snapshotPath, const
+         aesIrq_ = hdr.aesIrq;
+     }
+     openStorageBackingFiles();
++    initSepKey(false);
+     initAesUid();
+     initHardwareFromDt();
+     paravirtStubs_.reset(cfg.dummyStubsEnabled, cfg.hostWifiSlirp);
+@@ -2124,6 +2147,11 @@ static bool prepareRestoreFstab(std::array<uint8_t, 4096>& leaf) {
+ }
+ 
+ uint32_t D10ApMachine::build4kGptViewLocked() {
++    auto crc = [](const uint8_t* p, size_t n) {
++        uint32_t c = 0xFFFFFFFFU;
++        while (n--) { c ^= *p++; for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xEDB88320U & (0U - (c & 1U))); }
++        return ~c;
++    };
+     auto le = [](const uint8_t* p, int n) { uint64_t v = 0; while (n-- > 0) v = (v << 8) | p[n]; return v; };
+     auto put = [](uint8_t* p, uint64_t v, int n) { for (int i = 0; i < n; ++i) p[i] = static_cast<uint8_t>(v >> (8 * i)); };
+     // On-disk (mixed-endian) type GUIDs.
+@@ -2228,6 +2256,49 @@ uint32_t D10ApMachine::build4kGptViewLocked() {
+                 const auto first = (cursor * kS + fstabBlock - src[i].fileOff) / 512;
+                 for (size_t j = 0; j < 8; ++j)
+                     std::memcpy(cowBlocks_[first + j].data(), leaf.data() + 512 * j, 512);
++
++                // Optional 15G77 read-only projection, generated by prepare_sep_overlay.py.
++                // Use fixed destinations, never offsets supplied by the sidecar.
++                std::string path;
++                if (resolveHostPathInSandbox("firmware/sep-15g77.overlay", path)) {
++                    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
++                    if (fd >= 0) {
++                        constexpr size_t page = 4096;
++                        constexpr size_t bytes = 2813952;
++                        constexpr uint64_t directory = 0xc4201000, records = 0x667a5000;
++                        constexpr uint64_t payload = 0xf3d94000;
++                        std::vector<uint8_t> image(bytes);
++                        struct stat info{};
++                        const bool complete = ::fstat(fd, &info) == 0 && S_ISREG(info.st_mode) &&
++                            info.st_size == bytes && ::pread(fd, image.data(), bytes, 0) == bytes;
++                        ::close(fd);
++                        // CRCs identify this layout and detect damaged copies. The
++                        // generator verifies the full disk and firmware SHA-256.
++                        auto matches = [&](uint64_t at, uint32_t expected) {
++                            std::array<uint8_t, page> block{};
++                            return ::pread(rootfsFd_, block.data(), page, at) == page &&
++                                   crc(block.data(), page) == expected;
++                        };
++                        bool valid = complete && crc(image.data(), bytes) == 0x21188cd3U &&
++                            matches(directory, 0x34cfcc23U) && matches(records, 0xa4253e04U);
++                        std::array<uint8_t, page> blank{};
++                        for (size_t j = 0; valid && j < bytes - 2 * page; j += page) {
++                            valid = ::pread(rootfsFd_, blank.data(), page, payload + j) == page &&
++                                std::all_of(blank.begin(), blank.end(), [](uint8_t v) { return !v; });
++                        }
++                        if (valid) {
++                            for (size_t j = 0; j < bytes; j += 512) {
++                                const auto offset = j < page ? directory + j :
++                                    j < 2 * page ? records + j - page : payload + j - 2 * page;
++                                const auto sector = (cursor * kS + offset - src[i].fileOff) / 512;
++                                std::memcpy(cowBlocks_[sector].data(), image.data() + j, 512);
++                            }
++                        }
++                        DualLogger::instance().log(LogStream::UartKernel, valid
++                            ? "[SEP_FW] Mounted 15G77 virtual /usr/standalone/firmware/sep-firmware.img4"
++                            : "[SEP_FW] Ignoring incompatible 15G77 overlay or disk");
++                    }
++                }
+             }
+         }
+         const bool hfs = std::memcmp(src[i].ent, kHfs, 16) == 0, apfs = std::memcmp(src[i].ent, kApfs, 16) == 0;
+@@ -2237,11 +2308,6 @@ uint32_t D10ApMachine::build4kGptViewLocked() {
+         cursor += lbas;
+     }
+     const uint64_t total = cursor + 5U; // + 4 backup entry sectors + backup header
+-    auto crc = [](const uint8_t* p, size_t n) {
+-        uint32_t c = 0xFFFFFFFFU;
+-        while (n--) { c ^= *p++; for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xEDB88320U & (0U - (c & 1U))); }
+-        return ~c;
+-    };
+     auto header = [&](uint64_t self, uint64_t other, uint64_t entLba) {
+         std::vector<uint8_t> g(kS, 0);
+         std::memcpy(g.data(), "EFI PART", 8);
+@@ -4286,6 +4352,19 @@ void transformAesBlock(AesBlock& block, const AesSchedule& keys, int rounds, boo
+ }
+ } // namespace
+ 
++void D10ApMachine::initSepKey(bool allowCreate) {
++    sepKey_.fill(0);
++    sepKeyPresent_ = false;
++    if (!sepBase_) return;
++    const std::string directory = config_.sandboxRoot + "/sep-state";
++    const bool directoryReady = !allowCreate || ::mkdir(directory.c_str(), 0700) == 0 || errno == EEXIST;
++    sepKeyPresent_ = directoryReady &&
++        loadOrCreateVirtualSepKey(directory, sepKey_, "sep-key-v1.bin", allowCreate);
++    DualLogger::instance().log(LogStream::UartKernel, sepKeyPresent_ ?
++        "[SEP_STATE] Virtual key loaded" :
++        "[SEP_STATE] Virtual key unavailable; check private state directory");
++}
++
+ void D10ApMachine::initAesUid() {
+     aesUidPresent_ = false;
+     aesUid_.fill(0);
+@@ -4756,12 +4835,73 @@ void D10ApMachine::writePhysicalAtPa(uint64_t paddr, uint64_t value, uint8_t siz
+         bool report = false;
+         {
+             std::lock_guard<std::mutex> lock(stateMutex_);
+-            const auto result = sepRom_.write(paddr - sepBase_, value, sizeBytes);
++            auto result = sepRom_.write(paddr - sepBase_, value, sizeBytes);
++            const auto request = sepRom_.lastCommand();
++            const uint64_t stage = sepRom_.stagingOffset();
++            // Match the exact IM4P that 15G77 copied to SEPFW. This is a
++            // layout fingerprint, not authentication or execution of sepOS.
++            constexpr size_t componentBytes = 2801807;
++            if (result == D10ApSepRom::WriteResult::Unsupported &&
++                D10ApSepRom::endpoint(request) == D10ApSepRom::kRomEndpoint &&
++                D10ApSepRom::opcode(request) == D10ApSepRom::kBootTz0 &&
++                !sepRom_.accepted() && stage && stage + componentBytes <= guestRamSize_) {
++                uint32_t checksum = 0xffffffffU;
++                for (size_t i = 0; i < componentBytes; ++i)
++                    checksum = crc32UpdateWord(checksum, guestRam_[stage + i], 1, false);
++                if (~checksum == 0xa6196f7dU) result = sepRom_.acceptStagedTz0();
++                if (result == D10ApSepRom::WriteResult::RomReply)
++                    DualLogger::instance().log(LogStream::UartKernel,
++                        "[SEP_ROM] BOOT_TZ0: modeled D10 ROM handoff, sepOS not executing");
++            }
++            if (result == D10ApSepRom::WriteResult::RomReply &&
++                D10ApSepRom::opcode(request) == D10ApSepRom::kStart) {
++                DualLogger::instance().log(LogStream::UartKernel,
++                    "[SEP_ROM] START: modeled control transport only; sepOS not executing");
++            } else if (result == D10ApSepRom::WriteResult::BufferMapped) {
++                char line[128];
++                std::snprintf(line, sizeof(line), "[SEP_ROM] L4 buffer PA=0x%llx bytes=%u",
++                    static_cast<unsigned long long>(sepRom_.sharedAddress()), D10ApSepRom::kSharedBytes);
++                DualLogger::instance().log(LogStream::UartKernel, line);
++                const uint64_t offset = sepRom_.sharedAddress() - kGuestDramBase;
++                if (offset + D10ApSepRom::kSharedBytes <= guestRamSize_ &&
++                    sepRom_.startControl(guestRam_ + offset, D10ApSepRom::kSharedBytes))
++                    DualLogger::instance().log(LogStream::UartKernel,
++                        "[SEP_CTRL] Virtual transfer service active; no sepOS execution");
++            } else if (result == D10ApSepRom::WriteResult::ModeReply) {
++                DualLogger::instance().log(LogStream::UartKernel,
++                    "[SEP_CTRL] Security mode query: virtual SEP, no hardware capabilities");
++            } else if (result == D10ApSepRom::WriteResult::ControlReply) {
++                char line[100];
++                std::snprintf(line, sizeof(line), "[SEP_CTRL] registered target=0x%02x opcode=0x%02x",
++                              unsigned(request >> 24) & 255U, unsigned(D10ApSepRom::opcode(request)));
++                DualLogger::instance().log(LogStream::UartKernel, line);
++            }
+             syncSepRxIrqLocked();
+-            if (result == D10ApSepRom::WriteResult::Unsupported && !sepMissingBackendLogged_) {
+-                sepMissingBackendLogged_ = true;
+-                unsupported = sepRom_.lastCommand();
+-                report = true;
++            if (result == D10ApSepRom::WriteResult::Unsupported) {
++                D10ApSepRom::KeyStoreHeader header{};
++                if (sepRom_.decodeKeyStoreHeader(header)) {
++                    keyStoreBlocked_ = true;
++                    // Distinguish repeated mailbox writes from guest-side timeout
++                    // messages. Limit UART traffic independently of other endpoints.
++                    constexpr unsigned traceLimit = 8;
++                    if (sepKeyStoreTraceCount_ < traceLimit) {
++                        char line[160];
++                        const auto count = ++sepKeyStoreTraceCount_;
++                        std::snprintf(line, sizeof(line),
++                            "[SEP_CTRL] unsupported KeyStore #%u endpoint=0x12 opcode=0x%02x "
++                            "tag=0x%02x inputBytes=%u%s", count, header.opcode, header.tag,
++                            header.inputBytes, count == traceLimit ? " (trace limit)" : "");
++                        DualLogger::instance().log(LogStream::UartKernel, line);
++                    }
++                } else {
++                    const auto ep = D10ApSepRom::endpoint(request);
++                    const unsigned category = ep == 0 ? 1U : ep == 0x12 ? 2U : 4U;
++                    if (!(sepUnsupportedMask_ & category)) {
++                        sepUnsupportedMask_ |= category;
++                        unsupported = request;
++                        report = true;
++                    }
++                }
+             }
+         }
+         if (report) {
+@@ -5141,7 +5281,21 @@ bool D10ApMachine::writePhysical128Checked(uint64_t addr, uint64_t lo, uint64_t
+     return true;
+ }
+ 
++static const char* watchdogTraceTag(WatchdogState state) {
++    switch (state) {
++        case WatchdogState::ConsoleTimeout: return "WATCHDOG_CONSOLE_TIMEOUT";
++        case WatchdogState::KernelHangDetected: return "WATCHDOG_KERNEL_HANG";
++        case WatchdogState::GpuStallDetected: return "WATCHDOG_GPU_STALL";
++        case WatchdogState::KernelPanicSafeMode: return "WATCHDOG_KERNEL_PANIC";
++        default: return "WATCHDOG_STOP";
++    }
++}
++
+ void D10ApMachine::startWatchdogMonitor(bool springBoardActive) {
++    cleanChecks_ = 0;
++    sepOpenFailed_ = false;
++    enteredMkb_ = false;
++    keyStoreBlocked_ = false;
+     watchdogLastInsns_.store(insnCount_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+     watchdogLastSampleMs_.store(steadyNowMs(), std::memory_order_relaxed);
+     watchdogSamples_.takePeak();
+@@ -5152,7 +5306,7 @@ void D10ApMachine::startWatchdogMonitor(bool springBoardActive) {
+     }
+ 
+     watchdog_.start(
+-        [this](WatchdogState /*st*/, const std::string& reason) {
++        [this](WatchdogState state, const std::string& reason) {
+             if (fatalHaltTriggered_.load()) {
+                 return;
+             }
+@@ -5170,7 +5324,7 @@ void D10ApMachine::startWatchdogMonitor(bool springBoardActive) {
+                     std::lock_guard<std::mutex> lock(stateMutex_);
+                     snap = vcpu0Snapshot_;
+                 }
+-                dumpLastTraceToLogger("WATCHDOG_KERNEL_HANG", snap);
++                dumpLastTraceToLogger(watchdogTraceTag(state), snap);
+             }
+         },
+         kWatchdogUartWarnMs,
+@@ -5196,6 +5350,9 @@ void D10ApMachine::startWatchdogMonitor(bool springBoardActive) {
+                           "%.1f MIPS, peak %u unique PCs%s",
+                           mips, uniqPcs, wfi ? ", WFI" : "");
+             outProgressNote = noteBuf;
++            if (sepOpenFailed_.load()) outProgressNote += ", SEP: không mở được sep-firmware.img4";
++            if (enteredMkb_.load()) outProgressNote += ", đã vào MKB_INIT";
++            if (keyStoreBlocked_.load()) outProgressNote += ", SEP: chưa hỗ trợ AppleKeyStore";
+             return BootProgressSamples::isProgress(deltaInsns, uniqPcs);
+         },
+         kWatchdogUserspaceProgressHangMs);
+@@ -5552,7 +5709,7 @@ void D10ApMachine::runCpuLoop(uint32_t cpuIdx) {
+             vcpu0Snapshot_.tlb = nullptr;
+         }
+         if (traceDumpRequested_.load() && !traceDumped_.exchange(true)) {
+-            dumpLastTraceToLogger("WATCHDOG_KERNEL_HANG", cpu);
++            dumpLastTraceToLogger(watchdogTraceTag(watchdog_.snapshot().state), cpu);
+         }
+     }
+     insnCount_.fetch_add(localExecuted & 0xFFFU, std::memory_order_relaxed);
+@@ -5580,6 +5737,29 @@ std::string D10ApMachine::readGuestCString(uint64_t va, const Arm64VcpuState& cp
+     return out;
+ }
+ 
++// With serial=0 the guest writes its boot diagnostics only to the display.
++// Observe the 15G77 write_nocancel requests before normal exception dispatch.
++// Only emit known markers; never log arbitrary buffers or feed the watchdog.
++void D10ApMachine::observeBootWrite(const Arm64VcpuState& cpu) {
++    if ((cpu.x[0] != 1 && cpu.x[0] != 2) || cpu.x[2] < 16 ||
++        enteredMkb_.load() || springBoardReady_.load()) return;
++    // readGuestCString renders a trailing newline as a space.
++    auto line = readGuestCString(cpu.x[1], cpu, std::min<uint64_t>(cpu.x[2], 96));
++    if (!line.empty() && line.back() == ' ') line.pop_back();
++    const char* marker = nullptr;
++    if (line == "QUICKCHECK ONLY; FILESYSTEM CLEAN" && cleanChecks_.load() < 2) {
++        if (cleanChecks_.fetch_add(1) < 2) marker = "QUICKCHECK ONLY; FILESYSTEM CLEAN";
++    } else if (line == "init_data_protection: can't open '/usr/standalone/firmware/sep-firmware.img4'" &&
++               !sepOpenFailed_.exchange(true)) {
++        marker = "init_data_protection: can't open '/usr/standalone/firmware/sep-firmware.img4'";
++    } else if (line == "****** IN MKB_INIT ****" && !enteredMkb_.exchange(true)) {
++        marker = "IN MKB_INIT";
++    }
++    if (marker) {
++        DualLogger::instance().log(LogStream::UartKernel, std::string("[BOOT_WRITE] ") + marker);
++    }
++}
++
+ void D10ApMachine::raiseSynchronousException(Arm64VcpuState& cpu, uint32_t ec, uint32_t iss,
+                                              uint64_t trapPc, uint64_t farAddr) {
+     cpu.elrEl1 = trapPc;
+@@ -6584,6 +6764,7 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
+             cpu.lastTrapPanic = panicStr;
+             cpu.inEarlyTrapDispatch = true;
+             if (isSvc) {
++                if (videoConsole_ && cpu.userMode && cpu.x[16] == 397) observeBootWrite(cpu);
+                 raiseSynchronousException(cpu, 0x15U, imm16, nextPc, 0ULL);
+             } else if (isBrk) {
+                 raiseSynchronousException(cpu, 0x3CU, imm16, cpu.pc, 0ULL);
+diff --git a/core-vm/src/watchdog.cpp b/core-vm/src/watchdog.cpp
+index a826a6f..5c3d9aa 100644
+--- a/core-vm/src/watchdog.cpp
++++ b/core-vm/src/watchdog.cpp
+@@ -52,9 +52,13 @@ void VmWatchdog::start(AbortCallback onAbort,
+     worker_ = std::thread(&VmWatchdog::monitorLoop, this);
+ }
+ 
+-void VmWatchdog::stop() {
++void VmWatchdog::requestStop() {
+     running_.store(false);
+     cv_.notify_all();
++}
++
++void VmWatchdog::stop() {
++    requestStop();
+     {
+         std::lock_guard<std::mutex> joinLock(joinMutex_);
+         if (worker_.joinable()) {
+@@ -77,6 +81,9 @@ void VmWatchdog::onUartLine(const std::string& line) {
+ 
+     {
+         std::lock_guard<std::mutex> lock(mutex_);
++        // A final UART flush during teardown must not erase the stop cause.
++        if (!running_.load() && (state_ == WatchdogState::ConsoleTimeout ||
++                                 state_ == WatchdogState::KernelHangDetected)) return;
+         lastUartMs_ = nowMs();
+         lastUartLine_ = line;
+         progressExtendedLogged_ = false;
+@@ -172,29 +179,25 @@ void VmWatchdog::monitorLoop() {
+ 
+         if (!springBoardActive_) {
+             if (consoleSilence >= uartHangMs_) {
+-                bool allowProgressExtend = false;
++                bool cpuActive = false;
+                 std::string progressNote;
+-                const auto progressDeadlineMs = firstUserspaceMs_ != 0
+-                    ? userspaceProgressHangMs_ : uartProgressHangMs_;
+-                if (progressDeadlineMs > uartHangMs_ &&
+-                    // Only the hard deadline moves. Keep measuring actual
+-                    // console silence for the warning and dead-loop probe.
+-                    now - std::max(lastOutput, firstUserspaceMs_) < progressDeadlineMs &&
+-                    progressCallback_) {
++                // Probe even at the hard deadline: a quiet console alone
++                // doesn't prove a CPU stall. Never renew the deadline here.
++                if (progressCallback_) {
+                     ProgressCallback progressCb = progressCallback_;
+                     lock.unlock();
+-                    allowProgressExtend = progressCb(progressNote);
++                    cpuActive = progressCb(progressNote);
+                     lock.lock();
+-                    if (!running_.load() || springBoardActive_) {
+-                        continue;
+-                    }
+-                    // Re-check if output arrived while probe ran
+-                    const uint64_t refreshedSilence = nowMs() - std::max(lastUartMs_, lastVideoMs_);
+-                    if (refreshedSilence < uartHangMs_) {
++                    if (!running_.load() || springBoardActive_ ||
++                        std::max(lastUartMs_, lastVideoMs_) != lastOutput) {
+                         continue;
+                     }
+                 }
+-                if (allowProgressExtend) {
++                const uint64_t checkedAt = nowMs();
++                const auto progressDeadlineMs = firstUserspaceMs_ != 0
++                    ? userspaceProgressHangMs_ : uartProgressHangMs_;
++                if (cpuActive && progressDeadlineMs > uartHangMs_ &&
++                    checkedAt - std::max(lastOutput, firstUserspaceMs_) < progressDeadlineMs) {
+                     state_ = WatchdogState::UartIoWarning;
+                     statusMessageVi_ = "Nhân XNU vẫn đang xử lý tiến trình hợp lệ (" +
+                         (progressNote.empty() ? "CPU active" : progressNote) +
+@@ -210,22 +213,30 @@ void VmWatchdog::monitorLoop() {
+                     continue;
+                 }
+ 
+-                const uint64_t abortSec = std::max<uint64_t>(1ULL, consoleSilence / 1000ULL);
+-                state_ = WatchdogState::KernelHangDetected;
+-                statusMessageVi_ = "VM ĐÃ TREO (Kernel Hang) - Đã ngắt an toàn sau " +
+-                    std::to_string(abortSec) + "s không có đầu ra console";
++                const uint64_t abortSec = std::max<uint64_t>(1ULL, (checkedAt - lastOutput) / 1000ULL);
++                const auto cause = cpuActive ? WatchdogState::ConsoleTimeout
++                                             : WatchdogState::KernelHangDetected;
++                state_ = cause;
++                statusMessageVi_ = cpuActive
++                    ? "Hết thời gian chờ console (CPU vẫn hoạt động) - Đã ngắt an toàn sau "
++                    : "VM ĐÃ TREO (Kernel Hang) - Đã ngắt an toàn sau ";
++                statusMessageVi_ += std::to_string(abortSec) + "s không có đầu ra console";
+                 if (!progressNote.empty()) {
+                     statusMessageVi_ += " [" + progressNote + "]";
+                 }
+-                const std::string detail = statusMessageVi_ +
+-                    " | Dòng kẹt cuối: " + (lastUartLine_.empty() ? "<chưa có UART>" : lastUartLine_);
++                std::string detail = statusMessageVi_;
++                if (lastVideoMs_ > lastUartMs_) {
++                    detail += " | Console: framebuffer";
++                } else if (!lastUartLine_.empty()) {
++                    detail += " | UART: " + lastUartLine_;
++                }
+                 AbortCallback cb = abortCallback_;
++                running_.store(false);
+                 lock.unlock();
+                 DualLogger::instance().log(LogStream::UartKernel, "[WATCHDOG] " + detail);
+                 DualLogger::instance().flush();
+-                running_.store(false);
+                 if (cb) {
+-                    cb(WatchdogState::KernelHangDetected, detail);
++                    cb(cause, detail);
+                 }
+                 return;
+             } else if (consoleSilence >= uartWarnMs_) {
+diff --git a/core-vm/src/xnu_loader.cpp b/core-vm/src/xnu_loader.cpp
+index ca2af7b..139f7c3 100644
+--- a/core-vm/src/xnu_loader.cpp
++++ b/core-vm/src/xnu_loader.cpp
+@@ -19,6 +19,7 @@
+ #include <cstring>
+ #include <filesystem>
+ #include <fstream>
++#include <iterator>
+ #include <random>
+ #include <sstream>
+ 
+@@ -36,6 +37,7 @@ constexpr uint32_t kLcMain = 0x80000028U;
+ constexpr uint32_t kPrealignedMagic = 0x3141504BU; // "KPA1"
+ constexpr uint32_t kPrealignedVersion = 1U;
+ constexpr uint32_t kPrealignedHeaderBytes = 0x4000U; // 16 KiB host-page-aligned offset
++constexpr uint64_t kD10SepFirmwareBytes = 9ULL * 1024ULL * 1024ULL;
+ 
+ struct PrealignedKernelHeader {
+     uint32_t magic;
+@@ -281,6 +283,7 @@ struct DeviceTreeSummary {
+     uint64_t wdtClockAfterHz = 0;
+     uint64_t sepRegPhys = 0;
+     uint32_t sepRxIrq = 0;
++    bool sepFirmwareReserved = false;
+     uint64_t aesRegPhys = 0, aesRegSize = 0;
+     uint32_t aesIrq = 0;
+     uint64_t wdtRegPhys = 0;
+@@ -1790,7 +1793,8 @@ DeviceTreeSummary inspectAndPrepareAppleDeviceTree(
+     std::vector<uint8_t>& blob,
+     bool prepareForBoot,
+     const std::string* bootCmdLine = nullptr,
+-    bool verboseBoot = false) {
++    bool verboseBoot = false,
++    uint64_t sepFirmwarePhys = 0) {
+ 
+     DeviceTreeSummary out;
+     if (blob.size() < 44U || looksLikeAsn1Container(blob)) {
+@@ -2154,6 +2158,35 @@ DeviceTreeSummary inspectAndPrepareAppleDeviceTree(
+         break;
+     }
+ 
++    if (prepareForBoot && sepFirmwarePhys != 0 && out.sepRegPhys != 0) {
++        // XNU's D10 SEP driver looks up the iBoot reservation before
++        // copying firmware into it. The region contains no firmware at boot.
++        // Find /chosen again: removing nodes above may have moved it.
++        const auto named = [](const DtNode& n, const char* name) {
++            const auto* p = findDtProp(n, "name");
++            return p && readDtCString(p->value) == name;
++        };
++        auto chosen = std::find_if(root.children.begin(), root.children.end(),
++            [&](const DtNode& n) { return named(n, "chosen"); });
++        if (chosen != root.children.end()) {
++            auto map = std::find_if(chosen->children.begin(), chosen->children.end(),
++                [&](const DtNode& n) { return named(n, "memory-map"); });
++            if (map == chosen->children.end()) {
++                chosen->children.emplace_back();
++                map = std::prev(chosen->children.end());
++                setDtPropValue(*map, "name", makeDtCString("memory-map"));
++            }
++            const DtProperty* entry = findDtProp(*map, "SEPFW");
++            if (!entry || entry->value.empty() || isAllZeroBytes(entry->value)) {
++                auto range = encodeDtUintSized(sepFirmwarePhys, 8U);
++                const auto size = encodeDtUintSized(kD10SepFirmwareBytes, 8U);
++                range.insert(range.end(), size.begin(), size.end());
++                setDtPropValue(*map, "SEPFW", range);
++                out.sepFirmwareReserved = modified = true;
++            }
++        }
++    }
++
+     if (prepareForBoot && modified) {
+         std::vector<uint8_t> rebuilt;
+         rebuilt.reserve(blob.size() + 8704U);
+@@ -3168,8 +3201,24 @@ LoadedXnuImage loadXnuKernelIntoGuestRam(
+             std::string dtFmt, dtErr;
+             bool dtEnc = false;
+             if (decodeAnyPayloadBytes(dtRaw, dtDecoded, dtFmt, dtEnc, dtErr)) {
+-                const auto dtSum = inspectAndPrepareAppleDeviceTree(dtDecoded, true, &bootCmdLine, verboseBoot);
+-                if (dtSum.valid && topOff + dtDecoded.size() + 0x20000ULL < guestRamSize) {
++                // Keep the optional D10 reservation below the framebuffer
++                // and leave headroom for the rebuilt DT and boot arguments.
++                const uint64_t bootLimit = std::min<uint64_t>(guestRamSize, 0x50000000ULL);
++                const bool canReserve = apfsRootPartition != 0 && topOff < bootLimit &&
++                    bootLimit - topOff >= kD10SepFirmwareBytes + dtDecoded.size() + 0x40000ULL;
++                const auto dtSum = inspectAndPrepareAppleDeviceTree(dtDecoded, true, &bootCmdLine,
++                    verboseBoot, canReserve ? guestPhysBase + topOff : 0);
++                const uint64_t reservation = dtSum.sepFirmwareReserved ? kD10SepFirmwareBytes : 0;
++                if (dtSum.valid && topOff + reservation + dtDecoded.size() + 0x20000ULL < guestRamSize) {
++                    if (dtSum.sepFirmwareReserved) {
++                        // Reserve contiguous RAM before the DT so the normal
++                        // topOfKernelData bound excludes it from page allocation.
++                        std::memset(guestRam + topOff, 0, static_cast<size_t>(reservation));
++                        result.sepFirmwarePhys = guestPhysBase + topOff;
++                        topOff += reservation;
++                        DualLogger::instance().log(LogStream::UartKernel,
++                            "[SEP_FW] Reserved 9 MiB for D10 firmware staging");
++                    }
+                     std::memcpy(guestRam + topOff, dtDecoded.data(), dtDecoded.size());
+                     dtPhys = guestPhysBase + topOff;
+                     dtLen = static_cast<uint32_t>(dtDecoded.size());
+diff --git a/core-vm/tests/d10ap_verify.cpp b/core-vm/tests/d10ap_verify.cpp
+index eb4b0f2..74456db 100644
+--- a/core-vm/tests/d10ap_verify.cpp
++++ b/core-vm/tests/d10ap_verify.cpp
+@@ -615,7 +615,7 @@ int main() {
+         std::ifstream current(snapPath, std::ios::binary);
+         std::array<char, v3HeaderBytes> header{};
+         current.read(header.data(), header.size());
+-        assert(current && header[4] == 7);
++        assert(current && header[4] == 10);
+         header[4] = 3;
+         const auto legacyPath = (tempRoot / "legacy.vm").string();
+         std::ofstream legacy(legacyPath, std::ios::binary);
+@@ -628,6 +628,28 @@ int main() {
+         vm.stop();
+     }
+ 
++    // v8 added TZ0, v9 added transport, v10 adds control registrations.
++    for (int version : {7, 8, 9}) {
++        const size_t omitted = 16 + (9 - version) * 8;
++        const auto blocks = static_cast<uint64_t>(snapSave.dirtyBlocks) * (65536 + 4);
++        const auto bytes = fs::file_size(snapPath);
++        assert(bytes > blocks + v3HeaderBytes + omitted);
++        std::vector<char> header(bytes - blocks - omitted);
++        std::ifstream current(snapPath, std::ios::binary);
++        current.read(header.data(), header.size());
++        assert(current);
++        header[4] = static_cast<char>(version);
++        current.seekg(omitted, std::ios::cur);
++        const auto path = (tempRoot / ("v" + std::to_string(version) + ".vm")).string();
++        std::ofstream old(path, std::ios::binary);
++        old.write(header.data(), header.size());
++        old << current.rdbuf();
++        old.close();
++        const auto restored = vm.loadSnapshot(path, cfg);
++        assert(restored.ok && restored.fileBytes == bytes - omitted);
++        vm.stop();
++    }
++
+     // Verify uart_kernel.log received A-to-Z logs including OK and Kryo 280 perf log
+     {
+         std::ifstream logIn(tempRoot / "logs" / "uart_kernel.log");
+@@ -1980,6 +2002,23 @@ int main() {
+             assert(deadState.load() == static_cast<int>(WatchdogState::KernelHangDetected));
+             wdDead.stop();
+         }
++        {
++            VmWatchdog stopping;
++            std::atomic<bool> probed{false}, aborted{false};
++            stopping.start([&](WatchdogState, const std::string&) { aborted.store(true); },
++                           40, 100, 200, 500, [&](std::string&) {
++                               // Shutdown begins while the monitor is outside its lock.
++                               stopping.requestStop();
++                               probed.store(true);
++                               return false;
++                           });
++            for (int i = 0; i < 100 && !probed.load(); ++i)
++                std::this_thread::sleep_for(std::chrono::milliseconds(10));
++            stopping.stop();
++            assert(probed.load() && !aborted.load());
++            assert(stopping.snapshot().state == WatchdogState::Idle);
++        }
++
+         {
+             VmWatchdog wdProg;
+             std::atomic<bool> progAborted{false};
+@@ -2006,7 +2045,10 @@ int main() {
+             VmWatchdog boot;
+             std::atomic<bool> aborted{false};
+             boot.start([&](WatchdogState, const std::string&) { aborted.store(true); },
+-                       40, 100, 200, 500, [](std::string&) { return true; }, 800);
++                       40, 100, 200, 500, [](std::string& note) {
++                           note = "10.9 MIPS, peak 256 unique PCs";
++                           return true;
++                       }, 800);
+             std::this_thread::sleep_for(std::chrono::milliseconds(320));
+             boot.onUserspaceExecution();
+             std::this_thread::sleep_for(std::chrono::milliseconds(610));
+@@ -2014,6 +2056,9 @@ int main() {
+             boot.onUserspaceExecution();
+             std::this_thread::sleep_for(std::chrono::milliseconds(310));
+             assert(aborted.load()); // Repeated notifications cannot renew it.
++            const auto timeout = boot.snapshot();
++            assert(timeout.state == WatchdogState::ConsoleTimeout);
++            assert(timeout.statusMessageVi.find("10.9 MIPS") != std::string::npos);
+             boot.stop();
+         }
+ 
+@@ -5855,6 +5900,69 @@ int main() {
+         }
+     }
+ 
++    {
++        // D10 XNU reads /chosen/memory-map/SEPFW before staging firmware.
++        // It must point to reserved guest RAM, not overlap the DT or boot args.
++        DtNode root;
++        root.props = {{"name", makeBytes("device-tree")}, {"model", makeBytes("iPhone9,1")}};
++        DtNode armIo;
++        armIo.props = {{"name", makeBytes("arm-io")},
++                       {"ranges", makeRangesEntry(0, 0x200000000ULL, 0x20000000ULL)}};
++        DtNode sep;
++        auto reg = makeU64(0xda00000);
++        appendLe64(reg, 0x10000);
++        auto interrupts = makeU32(115);
++        for (uint32_t irq : {114U, 117U, 116U}) appendLe32(interrupts, irq);
++        sep.props = {{"name", makeBytes("sep")}, {"compatible", makeBytes("iop,t8010")},
++                     {"reg", reg}, {"interrupts", interrupts}};
++        armIo.children = {sep};
++        DtNode chosen;
++        chosen.props = {{"name", makeBytes("chosen")}};
++        DtNode memoryMap;
++        memoryMap.props = {{"name", makeBytes("memory-map")},
++                           {"SEPFW", std::vector<uint8_t>(16)}, {"existing", makeU32(42)}};
++        chosen.children = {memoryMap};
++        root.children = {chosen, armIo};
++
++        std::vector<uint8_t> tree;
++        serializeDt(root, tree);
++        const auto kernel = buildMiniArm64MachO({0xD503207FU});
++        fs::remove(tempRoot / "firmware" / "kernel_prealigned.bin", ec);
++        const auto writeFixture = [&](const char* name, const std::vector<uint8_t>& bytes) {
++            std::ofstream out(tempRoot / "firmware" / name, std::ios::binary);
++            out.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
++            assert(out);
++        };
++        writeFixture("devicetree.d10ap.raw", tree);
++        writeFixture("kernelcache.raw", kernel);
++        constexpr uint64_t sepBytes = 9U * 1024U * 1024U;
++        std::vector<uint8_t> guestRam(128U * 1024U * 1024U, 0xa5);
++        const auto legacy = loadXnuKernelIntoGuestRam(
++            tempRoot.string(), guestRam.data(), guestRam.size(), kGuestDramBase, false, false);
++        const auto apfs = loadXnuKernelIntoGuestRam(
++            tempRoot.string(), guestRam.data(), guestRam.size(), kGuestDramBase, false, false, 1);
++        assert(legacy.ok && legacy.hasDeviceTree && apfs.ok && apfs.hasDeviceTree);
++        assert(apfs.sepRegPhys == 0x20da00000ULL && apfs.sepRxIrq == 117U);
++        assert(legacy.sepFirmwarePhys == 0 && apfs.sepFirmwarePhys == legacy.deviceTreePhys);
++        assert(apfs.deviceTreePhys == legacy.deviceTreePhys + sepBytes);
++        DtNode loaded;
++        size_t pos = 0;
++        assert(parseDt(guestRam.data() + apfs.deviceTreePhys - kGuestDramBase,
++                       apfs.deviceTreeBytes, pos, loaded));
++        const auto& loadedMap = loaded.children.at(0).children.at(0);
++        const auto* region = findProp(loadedMap, "SEPFW");
++        auto expected = makeU64(legacy.deviceTreePhys);
++        appendLe64(expected, sepBytes);
++        assert(region && region->val == expected);
++        const auto* existing = findProp(loadedMap, "existing");
++        assert(existing && existing->val == makeU32(42));
++        assert(apfs.bootArgsPhys >= apfs.deviceTreePhys + apfs.deviceTreeBytes &&
++               apfs.topOfKernelPhys > apfs.bootArgsPhys);
++        const auto* start = guestRam.data() + legacy.deviceTreePhys - kGuestDramBase;
++        assert(std::all_of(start, start + sepBytes, [](uint8_t v) { return v == 0; }));
++        std::cout << "D10 SEPFW memory map and reserved RAM placement OK\n";
++    }
++
+     // GET_STATUS is the first ROM message emitted by the real D10 guest.
+     // Exercise both access sizes, masking, clear-on-pop and the next observed
+     // command: an unimplemented BOOT_TZ0 must not produce a success reply.
+@@ -5880,11 +5988,111 @@ int main() {
+             assert(sep.write(0x4010, 0x201ff + (i << 8), 8) == Result::RomReply);
+         }
+         assert(sep.write(0x4010, 0x201ff, 8) == Result::QueueFull);
++        sep.setStageOffset(0x4000);
++        assert(sep.write(0x4010, 0x501ff, 8) == Result::Unsupported);
++        assert(sep.acceptStagedTz0() == Result::QueueFull && !sep.accepted());
+         for (unsigned i = 0; i < 16; ++i) {
+             assert(sep.read(0x4038, 8) == 0x1006601ffULL + (i << 8));
+         }
+         assert(sep.valid() && !sep.irqAsserted());
+-        std::cout << "D10 SEP ROM status, mailbox ordering and unsupported boot handling OK\n";
++        // Only a validated staging operation can commit a pending BOOT_TZ0.
++        assert(sep.write(0x4010, 0x506ff, 4) == Result::Register);
++        assert(sep.write(0x4014, 0, 4) == Result::Unsupported);
++        assert(sep.acceptStagedTz0() == Result::RomReply && sep.irqAsserted());
++        assert(sep.read(0x4038, 8) == 0x6906ff);
++        assert(sep.acceptStagedTz0() == Result::Unsupported);
++        assert(sep.write(0x4010, 0x201ff, 8) == Result::RomReply);
++        assert(sep.read(0x4038, 8) == 0x2006601ffULL);
++        assert(sep.write(0x4010, 0x8079f4000601ffULL, 8) == Result::Unsupported);
++        assert(!sep.irqAsserted() && sep.read(0x4038, 8) == 0);
++        // Matching staging page, non-default tag, with a full queue.
++        constexpr uint64_t start = 0x800004000637ffULL;
++        constexpr uint64_t buffer = 0x80e760002001feULL;
++        assert(sep.write(0x4010, buffer, 8) == Result::Unsupported);
++        for (int i = 0; i < 16; ++i)
++            assert(sep.write(0x4010, 0x201ff, 8) == Result::RomReply);
++        assert(sep.write(0x4010, start, 8) == Result::QueueFull && !sep.started());
++        for (int i = 0; i < 16; ++i)
++            assert(sep.read(0x4038, 8) == 0x2006601ffULL);
++        assert(sep.write(0x4010, start, 8) == Result::RomReply && sep.started());
++        // Interleave a ping with the same tag: the guest must distinguish
++        // IMG4 receipt from liveness, even on split 32-bit mailbox reads.
++        assert(sep.write(0x4010, 0x0137ff, 8) == Result::RomReply);
++        assert(sep.read(0x4038, 4) == 0x6a37ff && sep.irqAsserted());
++        assert(sep.read(0x403c, 4) == 0);
++        assert(sep.read(0x4038, 8) == 0x6537ff);
++        assert(!sep.irqAsserted()); // no unsupported discovery messages
++        assert(sep.write(0x4010, start, 8) == Result::Unsupported);
++        assert(sep.write(0x4010, 0x800004002001feULL, 8) == Result::Unsupported);
++        assert(sep.write(0x4010, 0x85ffff002001feULL, 8) == Result::Unsupported);
++        // Last legal page range in the 2 MiB window, then one page too far.
++        auto boundary = sep;
++        assert(boundary.write(0x4010, 0x80e7e1002001feULL, 8) == Result::Unsupported);
++        assert(boundary.sharedAddress() == 0);
++        assert(boundary.write(0x4010, 0x80e7e0002001feULL, 8) == Result::BufferMapped);
++        assert(boundary.sharedAddress() == 0x80e7e0000ULL && boundary.valid());
++        assert(sep.write(0x4010, buffer, 8) == Result::BufferMapped);
++        assert(sep.sharedAddress() == 0x80e760000ULL && sep.valid());
++        assert(!sep.irqAsserted());
++        // Replay the 15G77 channel directory and control sequence. A
++        // malformed directory must not announce a working control service.
++        std::vector<uint8_t> channels;
++        auto channel = [&](const char* name, uint32_t bytes, uint32_t offset) {
++            channels.insert(channels.end(), name, name + 4);
++            appendLe32(channels, bytes);
++            appendLe32(channels, offset);
++            appendLe32(channels, 0);
++        };
++        channel("CINP", 32768, 16384);
++        channel("SNOC", 16384, 49152);
++        channel("GUBD", 16384, 65536);
++        channel("EROC", 16384, 81920);
++        channel("CART", 32768, 98304);
++        channel("llun", 0, 0);
++        channels.resize(131072);
++        assert(sep.write(0x4010, 0x140700, 8) == Result::Unsupported);
++        channels[80] = 0;
++        assert(!sep.startControl(channels.data(), channels.size()) && !sep.irqAsserted());
++        channels[80] = 'l';
++        assert(sep.startControl(channels.data(), channels.size()));
++        assert(!sep.startControl(channels.data(), channels.size()));
++        assert(sep.read(0x4038, 8) == 0xd0000);
++        auto control = [&](uint64_t request) {
++            assert(sep.write(0x4010, request, 8) == Result::ControlReply);
++            assert(sep.read(0x4038, 8) == 0x800 && sep.valid());
++        };
++        assert(sep.write(0x4010, 0x819f0c01030800ULL, 8) == Result::Unsupported);
++        control(0x400001050800ULL);
++        control(0x819f0c01030800ULL);
++        control(0x400012040800ULL);
++        assert(sep.write(0x4010, 0x819f0c12020800ULL, 8) == Result::Unsupported);
++        assert(sep.write(0x4010, 0x80e76012020800ULL, 8) == Result::Unsupported);
++        assert(sep.write(0x4010, 0x01140700, 8) == Result::Unsupported);
++        assert(sep.write(0x4010, 0x100140700ULL, 8) == Result::Unsupported);
++        assert(!sep.irqAsserted());
++        assert(sep.write(0x4010, 0x140700, 8) == Result::ModeReply);
++        assert(sep.irqAsserted() && sep.read(0x4038, 8) == 0x700 && !sep.irqAsserted());
++        // An interleaved mode query must preserve the pending EP18 size.
++        control(0x81d61c12020800ULL);
++        control(0x400012050800ULL);
++        D10ApSepRom::KeyStoreHeader header{};
++        constexpr uint64_t captured = 0x0064000000010412ULL;
++        assert(sep.write(0x4010, captured, 8) == Result::Unsupported);
++        assert(!sep.decodeKeyStoreHeader(header) && !sep.irqAsserted());
++        assert(!sep.keyStoreBuffersReady()); // Output size alone is insufficient.
++        control(0x81d62012030800ULL);
++        assert(sep.keyStoreBuffersReady());
++        assert(!sep.decodeKeyStoreHeader(header)); // Last write was EP0 registration.
++        assert(sep.write(0x4010, captured, 8) == Result::Unsupported);
++        assert(sep.decodeKeyStoreHeader(header));
++        assert(header.opcode == 1 && header.tag == 4 && header.inputBytes == 100);
++        assert(!sep.irqAsserted());
++        assert(sep.write(0x4010, 0x10412, 4) == Result::Register);
++        assert(sep.write(0x4014, 0x00640000, 4) == Result::Unsupported);
++        assert(sep.lastCommand() == captured && !sep.irqAsserted());
++        assert(sep.write(0x4010, 0x010812, 8) == Result::Unsupported);
++        assert(!sep.irqAsserted());
++        std::cout << "D10 SEP ROM and transfer registration OK\n";
+     }
+ 
+     // Part Z: I2C SMSTA is write-1-to-clear; echoing the driver's clear mask back panicked
+diff --git a/core-vm/tests/virtual_sep_key_verify.cpp b/core-vm/tests/virtual_sep_key_verify.cpp
+new file mode 100644
+index 0000000..e981a3e
+--- /dev/null
++++ b/core-vm/tests/virtual_sep_key_verify.cpp
+@@ -0,0 +1,42 @@
++#include "virtual_sep_key.h"
++
++#include <cassert>
++#include <filesystem>
++#include <fstream>
++#include <iostream>
++
++using iosvm::VirtualSepKey;
++using iosvm::loadOrCreateVirtualSepKey;
++
++int main() {
++    namespace fs = std::filesystem;
++    char fixture[] = "/tmp/virtual-sep-key-test-XXXXXX";
++    assert(::mkdtemp(fixture) != nullptr);
++    const fs::path first(fixture);
++    const auto second = first / "second";
++    assert(::mkdir(second.c_str(), 0700) == 0);
++
++    VirtualSepKey key{}, reloaded{}, other{};
++    assert(!loadOrCreateVirtualSepKey(first, reloaded, "sep-key-v1.bin", false));
++    assert(reloaded == VirtualSepKey{} && !fs::exists(first / "sep-key-v1.bin"));
++    assert(loadOrCreateVirtualSepKey(first, key));
++    assert(key != VirtualSepKey{});
++    assert(loadOrCreateVirtualSepKey(first, reloaded, "sep-key-v1.bin", false) && key == reloaded);
++    assert(loadOrCreateVirtualSepKey(second, other) && key != other);
++
++    const auto file = first / "sep-key-v1.bin";
++    struct stat st{};
++    assert(::stat(file.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
++    assert(::chmod(file.c_str(), 0644) == 0);
++    assert(!loadOrCreateVirtualSepKey(first, reloaded) && reloaded == VirtualSepKey{});
++    assert(::chmod(file.c_str(), 0600) == 0);
++    fs::resize_file(file, 1);
++    assert(!loadOrCreateVirtualSepKey(first, reloaded) && fs::file_size(file) == 1);
++
++    assert(fs::remove(file));
++    fs::create_symlink(second / file.filename(), file);
++    assert(!loadOrCreateVirtualSepKey(first, reloaded));
++    assert(loadOrCreateVirtualSepKey(second, reloaded) && reloaded == other);
++    assert(fs::remove_all(first) > 0);
++    std::cout << "virtual SEP key persistence and invalid-state tests passed\n";
++}
+diff --git a/docs/sep_0x12.md b/docs/sep_0x12.md
+new file mode 100644
+index 0000000..98c0990
+--- /dev/null
++++ b/docs/sep_0x12.md
+@@ -0,0 +1,20 @@
++<!-- coderabbit-ai-generated:v1 -->
++
++# SEP endpoint 0x12 evidence
++
++The observations below describe the mailbox transport. They do not establish the contents or meaning of the request buffer.
++
++| Field | Observation | Evidence |
++|---|---|---|
++| Endpoint | `0x12` | `ios11-keystore-reply-uart.txt`, unsupported request before timeout |
++| Opcode byte | `0x01` | Same UART line; this is the transport byte, not a proven keybag operation |
++| Tag | `0x04` | Captured header `0x0064000000010412` recorded in `ios11-keystore-reply.patch`; decoded by existing mailbox code |
++| Input length | 100 bytes | Same captured header and mailbox decoder |
++| Request body | **UNVERIFIED** | No 100-byte payload appears in the saved UART logs. Eight recorded body captures were not found. |
++| Body fields, keybag operations and reply | **UNVERIFIED** | No wire layout or successful response has been established. |
++
++The kernel archive `kernelcache.7z` contains a Mach-O `kernelcache.raw` with SHA-256 `b2f3df0d485690f23e20bc1bd4e08723ae2c595763d485b886ff4a48e33ad60d`. Its strings include `AppleKeyStore: sks timeout strike %d` and `AppleKeyStoreUserClient`. The top-level Mach-O symbol table contains no matching AppleKeyStore, SKS, or keybag symbols. This limited static inspection does not recover a request schema.
++
++Apple's [XNU AppleKeyStoreInterface.h](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/iokit/IOKit/AppleKeyStoreInterface.h) defines kernel-facing structures but does not specify this SEP mailbox body or response. [RFC 3394](https://www.rfc-editor.org/rfc/rfc3394) specifies an AES key-wrap algorithm; it does not specify the AppleKeyStore protocol.
++
++Further work needs a private synthetic-VM capture and targeted guest-driver analysis to relate body fields to operations and replies. Treat all inferred layouts as **UNVERIFIED** until independently checked.
+diff --git a/tools/prepare_sep_overlay.py b/tools/prepare_sep_overlay.py
+new file mode 100644
+index 0000000..e793a75
+--- /dev/null
++++ b/tools/prepare_sep_overlay.py
+@@ -0,0 +1,114 @@
++"""Create an opt-in, read-only D10 VM overlay for SEP boot testing.
++
++Usage: python3 tools/prepare_sep_overlay.py PATH_TO_PREPARED_SANDBOX
++Remove firmware/sep-15g77.overlay and cold boot to return to stock.
++This is a virtual file, not a writable APFS transaction: allocation maps
++are unchanged. Never apply these blocks to a physical disk.
++"""
++
++import argparse
++import hashlib
++import os
++import struct
++import tempfile
++from pathlib import Path
++
++from prepare_ipsw import compute_file_sha256
++
++DISK_SHA = "b1586feba6053de59d7b421b1964de9293925c8fbb601e94791e8646bd5ee7fb"
++SEP_SHA = "cb89f835948f1dcb1cec7bd80f64c6d23936fae77ae1549952f2c0ff1f9b3c1e"
++APFS_START = 409640 * 512
++PAYLOAD = 0xF3D94000
++BLOCK = 4096
++NAME = b"sep-firmware.img4\0"
++# Next ID after the last extent key of this exact restore image.
++FILE_ID = 0x10002A73A
++
++
++def seal(leaf):
++    a = b = 0
++    for word, in struct.iter_unpack("<I", leaf[8:]):
++        a += word
++        b += a
++    modulus = 0xFFFFFFFF
++    low = modulus - (a + b) % modulus
++    struct.pack_into("<II", leaf, 0, low, modulus - (a + low) % modulus)
++
++
++def value(leaf, slot):
++    offset, length = struct.unpack_from("<HH", leaf, 56 + 8 * slot + 4)
++    return memoryview(leaf)[BLOCK - offset:BLOCK - offset + length]
++
++
++def insert(leaf, slot, key, data):
++    # Variable-size leaf: keys grow forward, values backward, TOC in key order.
++    count, offset, capacity, start, space = struct.unpack_from("<I4H", leaf, 36)
++    used = len(key) + len(data)
++    if offset or slot > count or space < used or (count + 1) * 8 > capacity:
++        raise ValueError("Unexpected APFS leaf layout")
++    pos = 56 + capacity + start
++    end = pos + space
++    leaf[pos:pos + len(key)] = key
++    leaf[end - len(data):end] = data
++    entry = 56 + slot * 8
++    leaf[entry + 8:64 + count * 8] = leaf[entry:56 + count * 8]
++    struct.pack_into("<4H", leaf, entry, start, len(key), BLOCK - end + len(data), len(data))
++    struct.pack_into("<I4H", leaf, 36, count + 1, 0, capacity, start + len(key), space - used)
++
++
++def build(root):
++    disk = root / "ios11_rootfs.img"
++    directory = root / "firmware"
++    if compute_file_sha256(disk) != DISK_SHA:
++        raise ValueError("Requires the original D10 15G77 raw GPT image")
++    with (directory / "sep-firmware.d10.RELEASE.im4p").open("rb") as component:
++        firmware = component.read(2801807 + 1)
++    if hashlib.sha256(firmware).hexdigest() != SEP_SHA:
++        raise ValueError("Expected the verified 15G77 D10 SEP component")
++    size = (len(firmware) + BLOCK - 1) & -BLOCK
++    with disk.open("rb") as source:
++        def read(offset, length=BLOCK):
++            source.seek(offset)
++            return bytearray(source.read(length))
++
++        parent = read(0xC4201000)
++        records = read(0x667A5000)
++        inode = bytearray(value(read(0xC423C000), 11))
++        if read(PAYLOAD, size) != bytes(size):
++            raise ValueError("Expected an empty payload region")
++
++    # Clone SmartIO's regular-file attributes; preserve its name, inode and extent.
++    entry = bytearray(value(parent, 13))
++    struct.pack_into("<Q", entry, 0, FILE_ID)
++    struct.pack_into("<I", value(parent, 12), 56, 2)  # firmware directory children
++    insert(parent, 14, struct.pack("<QH", 0x900000000002A607, len(NAME)) + NAME, entry)
++    seal(parent)
++
++    struct.pack_into("<Q", inode, 8, FILE_ID)
++    # Rename the inline name xfield and move the 40-byte stream after 8-byte padding.
++    inode[104:136] = NAME.ljust(24, b"\0")
++    struct.pack_into("<H", inode, 94, 24 + 40)
++    struct.pack_into("<H", inode, 98, len(NAME))
++    struct.pack_into("<QQ", inode, 128, len(firmware), size)
++    # Expand the 16-slot TOC by two slots before appending inode, refcount, extent.
++    records[200:424] = records[184:408]
++    struct.pack_into("<H", records, 42, 144)
++    struct.pack_into("<H", records, 46, 3352 - 16)
++    insert(records, 14, struct.pack("<Q", FILE_ID | (3 << 60)), inode)
++    insert(records, 15, struct.pack("<Q", FILE_ID | (6 << 60)), struct.pack("<I", 1))
++    insert(records, 16, struct.pack("<QQ", FILE_ID | (8 << 60), 0),
++           struct.pack("<QQQ", size, (PAYLOAD - APFS_START) // BLOCK, 0))
++    seal(records)
++
++    target = directory / "sep-15g77.overlay"
++    with tempfile.TemporaryDirectory(dir=directory) as tmp:
++        path = Path(tmp) / target.name
++        path.write_bytes(parent + records + firmware.ljust(size, b"\0"))
++        os.replace(path, target)
++    return target
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("sandbox", type=Path)
++    print(build(parser.parse_args().sandbox))

@@ -19,6 +19,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <random>
 #include <sstream>
 
@@ -36,6 +37,7 @@ constexpr uint32_t kLcMain = 0x80000028U;
 constexpr uint32_t kPrealignedMagic = 0x3141504BU; // "KPA1"
 constexpr uint32_t kPrealignedVersion = 1U;
 constexpr uint32_t kPrealignedHeaderBytes = 0x4000U; // 16 KiB host-page-aligned offset
+constexpr uint64_t kD10SepFirmwareBytes = 9ULL * 1024ULL * 1024ULL;
 
 struct PrealignedKernelHeader {
     uint32_t magic;
@@ -281,6 +283,7 @@ struct DeviceTreeSummary {
     uint64_t wdtClockAfterHz = 0;
     uint64_t sepRegPhys = 0;
     uint32_t sepRxIrq = 0;
+    bool sepFirmwareReserved = false;
     uint64_t aesRegPhys = 0, aesRegSize = 0;
     uint32_t aesIrq = 0;
     uint64_t wdtRegPhys = 0;
@@ -1790,7 +1793,8 @@ DeviceTreeSummary inspectAndPrepareAppleDeviceTree(
     std::vector<uint8_t>& blob,
     bool prepareForBoot,
     const std::string* bootCmdLine = nullptr,
-    bool verboseBoot = false) {
+    bool verboseBoot = false,
+    uint64_t sepFirmwarePhys = 0) {
 
     DeviceTreeSummary out;
     if (blob.size() < 44U || looksLikeAsn1Container(blob)) {
@@ -2152,6 +2156,35 @@ DeviceTreeSummary inspectAndPrepareAppleDeviceTree(
             out.armIoPatchedNodesList += patchedNames[i];
         }
         break;
+    }
+
+    if (prepareForBoot && sepFirmwarePhys != 0 && out.sepRegPhys != 0) {
+        // XNU's D10 SEP driver looks up the iBoot reservation before
+        // copying firmware into it. The region contains no firmware at boot.
+        // Find /chosen again: removing nodes above may have moved it.
+        const auto named = [](const DtNode& n, const char* name) {
+            const auto* p = findDtProp(n, "name");
+            return p && readDtCString(p->value) == name;
+        };
+        auto chosen = std::find_if(root.children.begin(), root.children.end(),
+            [&](const DtNode& n) { return named(n, "chosen"); });
+        if (chosen != root.children.end()) {
+            auto map = std::find_if(chosen->children.begin(), chosen->children.end(),
+                [&](const DtNode& n) { return named(n, "memory-map"); });
+            if (map == chosen->children.end()) {
+                chosen->children.emplace_back();
+                map = std::prev(chosen->children.end());
+                setDtPropValue(*map, "name", makeDtCString("memory-map"));
+            }
+            const DtProperty* entry = findDtProp(*map, "SEPFW");
+            if (!entry || entry->value.empty() || isAllZeroBytes(entry->value)) {
+                auto range = encodeDtUintSized(sepFirmwarePhys, 8U);
+                const auto size = encodeDtUintSized(kD10SepFirmwareBytes, 8U);
+                range.insert(range.end(), size.begin(), size.end());
+                setDtPropValue(*map, "SEPFW", range);
+                out.sepFirmwareReserved = modified = true;
+            }
+        }
     }
 
     if (prepareForBoot && modified) {
@@ -3168,8 +3201,24 @@ LoadedXnuImage loadXnuKernelIntoGuestRam(
             std::string dtFmt, dtErr;
             bool dtEnc = false;
             if (decodeAnyPayloadBytes(dtRaw, dtDecoded, dtFmt, dtEnc, dtErr)) {
-                const auto dtSum = inspectAndPrepareAppleDeviceTree(dtDecoded, true, &bootCmdLine, verboseBoot);
-                if (dtSum.valid && topOff + dtDecoded.size() + 0x20000ULL < guestRamSize) {
+                // Keep the optional D10 reservation below the framebuffer
+                // and leave headroom for the rebuilt DT and boot arguments.
+                const uint64_t bootLimit = std::min<uint64_t>(guestRamSize, 0x50000000ULL);
+                const bool canReserve = apfsRootPartition != 0 && topOff < bootLimit &&
+                    bootLimit - topOff >= kD10SepFirmwareBytes + dtDecoded.size() + 0x40000ULL;
+                const auto dtSum = inspectAndPrepareAppleDeviceTree(dtDecoded, true, &bootCmdLine,
+                    verboseBoot, canReserve ? guestPhysBase + topOff : 0);
+                const uint64_t reservation = dtSum.sepFirmwareReserved ? kD10SepFirmwareBytes : 0;
+                if (dtSum.valid && topOff + reservation + dtDecoded.size() + 0x20000ULL < guestRamSize) {
+                    if (dtSum.sepFirmwareReserved) {
+                        // Reserve contiguous RAM before the DT so the normal
+                        // topOfKernelData bound excludes it from page allocation.
+                        std::memset(guestRam + topOff, 0, static_cast<size_t>(reservation));
+                        result.sepFirmwarePhys = guestPhysBase + topOff;
+                        topOff += reservation;
+                        DualLogger::instance().log(LogStream::UartKernel,
+                            "[SEP_FW] Reserved 9 MiB for D10 firmware staging");
+                    }
                     std::memcpy(guestRam + topOff, dtDecoded.data(), dtDecoded.size());
                     dtPhys = guestPhysBase + topOff;
                     dtLen = static_cast<uint32_t>(dtDecoded.size());

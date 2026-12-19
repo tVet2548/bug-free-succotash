@@ -615,7 +615,7 @@ int main() {
         std::ifstream current(snapPath, std::ios::binary);
         std::array<char, v3HeaderBytes> header{};
         current.read(header.data(), header.size());
-        assert(current && header[4] == 7);
+        assert(current && header[4] == 10);
         header[4] = 3;
         const auto legacyPath = (tempRoot / "legacy.vm").string();
         std::ofstream legacy(legacyPath, std::ios::binary);
@@ -625,6 +625,28 @@ int main() {
         legacy.close();
         const auto restored = vm.loadSnapshot(legacyPath, cfg);
         assert(restored.ok && restored.fileBytes == fs::file_size(legacyPath));
+        vm.stop();
+    }
+
+    // v8 added TZ0, v9 added transport, v10 adds control registrations.
+    for (int version : {7, 8, 9}) {
+        const size_t omitted = 16 + (9 - version) * 8;
+        const auto blocks = static_cast<uint64_t>(snapSave.dirtyBlocks) * (65536 + 4);
+        const auto bytes = fs::file_size(snapPath);
+        assert(bytes > blocks + v3HeaderBytes + omitted);
+        std::vector<char> header(bytes - blocks - omitted);
+        std::ifstream current(snapPath, std::ios::binary);
+        current.read(header.data(), header.size());
+        assert(current);
+        header[4] = static_cast<char>(version);
+        current.seekg(omitted, std::ios::cur);
+        const auto path = (tempRoot / ("v" + std::to_string(version) + ".vm")).string();
+        std::ofstream old(path, std::ios::binary);
+        old.write(header.data(), header.size());
+        old << current.rdbuf();
+        old.close();
+        const auto restored = vm.loadSnapshot(path, cfg);
+        assert(restored.ok && restored.fileBytes == bytes - omitted);
         vm.stop();
     }
 
@@ -1981,6 +2003,23 @@ int main() {
             wdDead.stop();
         }
         {
+            VmWatchdog stopping;
+            std::atomic<bool> probed{false}, aborted{false};
+            stopping.start([&](WatchdogState, const std::string&) { aborted.store(true); },
+                           40, 100, 200, 500, [&](std::string&) {
+                               // Shutdown begins while the monitor is outside its lock.
+                               stopping.requestStop();
+                               probed.store(true);
+                               return false;
+                           });
+            for (int i = 0; i < 100 && !probed.load(); ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            stopping.stop();
+            assert(probed.load() && !aborted.load());
+            assert(stopping.snapshot().state == WatchdogState::Idle);
+        }
+
+        {
             VmWatchdog wdProg;
             std::atomic<bool> progAborted{false};
             std::atomic<bool> allowExtend{true};
@@ -2006,7 +2045,10 @@ int main() {
             VmWatchdog boot;
             std::atomic<bool> aborted{false};
             boot.start([&](WatchdogState, const std::string&) { aborted.store(true); },
-                       40, 100, 200, 500, [](std::string&) { return true; }, 800);
+                       40, 100, 200, 500, [](std::string& note) {
+                           note = "10.9 MIPS, peak 256 unique PCs";
+                           return true;
+                       }, 800);
             std::this_thread::sleep_for(std::chrono::milliseconds(320));
             boot.onUserspaceExecution();
             std::this_thread::sleep_for(std::chrono::milliseconds(610));
@@ -2014,6 +2056,9 @@ int main() {
             boot.onUserspaceExecution();
             std::this_thread::sleep_for(std::chrono::milliseconds(310));
             assert(aborted.load()); // Repeated notifications cannot renew it.
+            const auto timeout = boot.snapshot();
+            assert(timeout.state == WatchdogState::ConsoleTimeout);
+            assert(timeout.statusMessageVi.find("10.9 MIPS") != std::string::npos);
             boot.stop();
         }
 
@@ -5855,6 +5900,69 @@ int main() {
         }
     }
 
+    {
+        // D10 XNU reads /chosen/memory-map/SEPFW before staging firmware.
+        // It must point to reserved guest RAM, not overlap the DT or boot args.
+        DtNode root;
+        root.props = {{"name", makeBytes("device-tree")}, {"model", makeBytes("iPhone9,1")}};
+        DtNode armIo;
+        armIo.props = {{"name", makeBytes("arm-io")},
+                       {"ranges", makeRangesEntry(0, 0x200000000ULL, 0x20000000ULL)}};
+        DtNode sep;
+        auto reg = makeU64(0xda00000);
+        appendLe64(reg, 0x10000);
+        auto interrupts = makeU32(115);
+        for (uint32_t irq : {114U, 117U, 116U}) appendLe32(interrupts, irq);
+        sep.props = {{"name", makeBytes("sep")}, {"compatible", makeBytes("iop,t8010")},
+                     {"reg", reg}, {"interrupts", interrupts}};
+        armIo.children = {sep};
+        DtNode chosen;
+        chosen.props = {{"name", makeBytes("chosen")}};
+        DtNode memoryMap;
+        memoryMap.props = {{"name", makeBytes("memory-map")},
+                           {"SEPFW", std::vector<uint8_t>(16)}, {"existing", makeU32(42)}};
+        chosen.children = {memoryMap};
+        root.children = {chosen, armIo};
+
+        std::vector<uint8_t> tree;
+        serializeDt(root, tree);
+        const auto kernel = buildMiniArm64MachO({0xD503207FU});
+        fs::remove(tempRoot / "firmware" / "kernel_prealigned.bin", ec);
+        const auto writeFixture = [&](const char* name, const std::vector<uint8_t>& bytes) {
+            std::ofstream out(tempRoot / "firmware" / name, std::ios::binary);
+            out.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+            assert(out);
+        };
+        writeFixture("devicetree.d10ap.raw", tree);
+        writeFixture("kernelcache.raw", kernel);
+        constexpr uint64_t sepBytes = 9U * 1024U * 1024U;
+        std::vector<uint8_t> guestRam(128U * 1024U * 1024U, 0xa5);
+        const auto legacy = loadXnuKernelIntoGuestRam(
+            tempRoot.string(), guestRam.data(), guestRam.size(), kGuestDramBase, false, false);
+        const auto apfs = loadXnuKernelIntoGuestRam(
+            tempRoot.string(), guestRam.data(), guestRam.size(), kGuestDramBase, false, false, 1);
+        assert(legacy.ok && legacy.hasDeviceTree && apfs.ok && apfs.hasDeviceTree);
+        assert(apfs.sepRegPhys == 0x20da00000ULL && apfs.sepRxIrq == 117U);
+        assert(legacy.sepFirmwarePhys == 0 && apfs.sepFirmwarePhys == legacy.deviceTreePhys);
+        assert(apfs.deviceTreePhys == legacy.deviceTreePhys + sepBytes);
+        DtNode loaded;
+        size_t pos = 0;
+        assert(parseDt(guestRam.data() + apfs.deviceTreePhys - kGuestDramBase,
+                       apfs.deviceTreeBytes, pos, loaded));
+        const auto& loadedMap = loaded.children.at(0).children.at(0);
+        const auto* region = findProp(loadedMap, "SEPFW");
+        auto expected = makeU64(legacy.deviceTreePhys);
+        appendLe64(expected, sepBytes);
+        assert(region && region->val == expected);
+        const auto* existing = findProp(loadedMap, "existing");
+        assert(existing && existing->val == makeU32(42));
+        assert(apfs.bootArgsPhys >= apfs.deviceTreePhys + apfs.deviceTreeBytes &&
+               apfs.topOfKernelPhys > apfs.bootArgsPhys);
+        const auto* start = guestRam.data() + legacy.deviceTreePhys - kGuestDramBase;
+        assert(std::all_of(start, start + sepBytes, [](uint8_t v) { return v == 0; }));
+        std::cout << "D10 SEPFW memory map and reserved RAM placement OK\n";
+    }
+
     // GET_STATUS is the first ROM message emitted by the real D10 guest.
     // Exercise both access sizes, masking, clear-on-pop and the next observed
     // command: an unimplemented BOOT_TZ0 must not produce a success reply.
@@ -5880,11 +5988,111 @@ int main() {
             assert(sep.write(0x4010, 0x201ff + (i << 8), 8) == Result::RomReply);
         }
         assert(sep.write(0x4010, 0x201ff, 8) == Result::QueueFull);
+        sep.setStageOffset(0x4000);
+        assert(sep.write(0x4010, 0x501ff, 8) == Result::Unsupported);
+        assert(sep.acceptStagedTz0() == Result::QueueFull && !sep.accepted());
         for (unsigned i = 0; i < 16; ++i) {
             assert(sep.read(0x4038, 8) == 0x1006601ffULL + (i << 8));
         }
         assert(sep.valid() && !sep.irqAsserted());
-        std::cout << "D10 SEP ROM status, mailbox ordering and unsupported boot handling OK\n";
+        // Only a validated staging operation can commit a pending BOOT_TZ0.
+        assert(sep.write(0x4010, 0x506ff, 4) == Result::Register);
+        assert(sep.write(0x4014, 0, 4) == Result::Unsupported);
+        assert(sep.acceptStagedTz0() == Result::RomReply && sep.irqAsserted());
+        assert(sep.read(0x4038, 8) == 0x6906ff);
+        assert(sep.acceptStagedTz0() == Result::Unsupported);
+        assert(sep.write(0x4010, 0x201ff, 8) == Result::RomReply);
+        assert(sep.read(0x4038, 8) == 0x2006601ffULL);
+        assert(sep.write(0x4010, 0x8079f4000601ffULL, 8) == Result::Unsupported);
+        assert(!sep.irqAsserted() && sep.read(0x4038, 8) == 0);
+        // Matching staging page, non-default tag, with a full queue.
+        constexpr uint64_t start = 0x800004000637ffULL;
+        constexpr uint64_t buffer = 0x80e760002001feULL;
+        assert(sep.write(0x4010, buffer, 8) == Result::Unsupported);
+        for (int i = 0; i < 16; ++i)
+            assert(sep.write(0x4010, 0x201ff, 8) == Result::RomReply);
+        assert(sep.write(0x4010, start, 8) == Result::QueueFull && !sep.started());
+        for (int i = 0; i < 16; ++i)
+            assert(sep.read(0x4038, 8) == 0x2006601ffULL);
+        assert(sep.write(0x4010, start, 8) == Result::RomReply && sep.started());
+        // Interleave a ping with the same tag: the guest must distinguish
+        // IMG4 receipt from liveness, even on split 32-bit mailbox reads.
+        assert(sep.write(0x4010, 0x0137ff, 8) == Result::RomReply);
+        assert(sep.read(0x4038, 4) == 0x6a37ff && sep.irqAsserted());
+        assert(sep.read(0x403c, 4) == 0);
+        assert(sep.read(0x4038, 8) == 0x6537ff);
+        assert(!sep.irqAsserted()); // no unsupported discovery messages
+        assert(sep.write(0x4010, start, 8) == Result::Unsupported);
+        assert(sep.write(0x4010, 0x800004002001feULL, 8) == Result::Unsupported);
+        assert(sep.write(0x4010, 0x85ffff002001feULL, 8) == Result::Unsupported);
+        // Last legal page range in the 2 MiB window, then one page too far.
+        auto boundary = sep;
+        assert(boundary.write(0x4010, 0x80e7e1002001feULL, 8) == Result::Unsupported);
+        assert(boundary.sharedAddress() == 0);
+        assert(boundary.write(0x4010, 0x80e7e0002001feULL, 8) == Result::BufferMapped);
+        assert(boundary.sharedAddress() == 0x80e7e0000ULL && boundary.valid());
+        assert(sep.write(0x4010, buffer, 8) == Result::BufferMapped);
+        assert(sep.sharedAddress() == 0x80e760000ULL && sep.valid());
+        assert(!sep.irqAsserted());
+        // Replay the 15G77 channel directory and control sequence. A
+        // malformed directory must not announce a working control service.
+        std::vector<uint8_t> channels;
+        auto channel = [&](const char* name, uint32_t bytes, uint32_t offset) {
+            channels.insert(channels.end(), name, name + 4);
+            appendLe32(channels, bytes);
+            appendLe32(channels, offset);
+            appendLe32(channels, 0);
+        };
+        channel("CINP", 32768, 16384);
+        channel("SNOC", 16384, 49152);
+        channel("GUBD", 16384, 65536);
+        channel("EROC", 16384, 81920);
+        channel("CART", 32768, 98304);
+        channel("llun", 0, 0);
+        channels.resize(131072);
+        assert(sep.write(0x4010, 0x140700, 8) == Result::Unsupported);
+        channels[80] = 0;
+        assert(!sep.startControl(channels.data(), channels.size()) && !sep.irqAsserted());
+        channels[80] = 'l';
+        assert(sep.startControl(channels.data(), channels.size()));
+        assert(!sep.startControl(channels.data(), channels.size()));
+        assert(sep.read(0x4038, 8) == 0xd0000);
+        auto control = [&](uint64_t request) {
+            assert(sep.write(0x4010, request, 8) == Result::ControlReply);
+            assert(sep.read(0x4038, 8) == 0x800 && sep.valid());
+        };
+        assert(sep.write(0x4010, 0x819f0c01030800ULL, 8) == Result::Unsupported);
+        control(0x400001050800ULL);
+        control(0x819f0c01030800ULL);
+        control(0x400012040800ULL);
+        assert(sep.write(0x4010, 0x819f0c12020800ULL, 8) == Result::Unsupported);
+        assert(sep.write(0x4010, 0x80e76012020800ULL, 8) == Result::Unsupported);
+        assert(sep.write(0x4010, 0x01140700, 8) == Result::Unsupported);
+        assert(sep.write(0x4010, 0x100140700ULL, 8) == Result::Unsupported);
+        assert(!sep.irqAsserted());
+        assert(sep.write(0x4010, 0x140700, 8) == Result::ModeReply);
+        assert(sep.irqAsserted() && sep.read(0x4038, 8) == 0x700 && !sep.irqAsserted());
+        // An interleaved mode query must preserve the pending EP18 size.
+        control(0x81d61c12020800ULL);
+        control(0x400012050800ULL);
+        D10ApSepRom::KeyStoreHeader header{};
+        constexpr uint64_t captured = 0x0064000000010412ULL;
+        assert(sep.write(0x4010, captured, 8) == Result::Unsupported);
+        assert(!sep.decodeKeyStoreHeader(header) && !sep.irqAsserted());
+        assert(!sep.keyStoreBuffersReady()); // Output size alone is insufficient.
+        control(0x81d62012030800ULL);
+        assert(sep.keyStoreBuffersReady());
+        assert(!sep.decodeKeyStoreHeader(header)); // Last write was EP0 registration.
+        assert(sep.write(0x4010, captured, 8) == Result::Unsupported);
+        assert(sep.decodeKeyStoreHeader(header));
+        assert(header.opcode == 1 && header.tag == 4 && header.inputBytes == 100);
+        assert(!sep.irqAsserted());
+        assert(sep.write(0x4010, 0x10412, 4) == Result::Register);
+        assert(sep.write(0x4014, 0x00640000, 4) == Result::Unsupported);
+        assert(sep.lastCommand() == captured && !sep.irqAsserted());
+        assert(sep.write(0x4010, 0x010812, 8) == Result::Unsupported);
+        assert(!sep.irqAsserted());
+        std::cout << "D10 SEP ROM and transfer registration OK\n";
     }
 
     // Part Z: I2C SMSTA is write-1-to-clear; echoing the driver's clear mask back panicked

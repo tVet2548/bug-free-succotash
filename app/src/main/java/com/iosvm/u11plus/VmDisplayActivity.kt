@@ -515,8 +515,10 @@ class VmDisplayActivity : AppCompatActivity(), SurfaceHolder.Callback, Choreogra
                 status.optLong("uartLinesEmitted"), status.optLong("instructionsExecuted") / 1_000_000L))
             if (reason.isNotBlank()) {
                 append("\n\n").append(reason)
-            } else if (status.optInt("watchdogState") in 2..5) {
-                append("\n\n").append(status.optString("watchdogMsg"))
+            } else {
+                when (status.optInt("watchdogState")) {
+                    in 2..5, 7 -> append("\n\n").append(status.optString("watchdogMsg"))
+                }
             }
             if (!verboseBoot && running && reason.isBlank()) {
                 // Show the last significant guest event during long UART gaps.
