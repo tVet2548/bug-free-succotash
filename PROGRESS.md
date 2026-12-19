@@ -132,7 +132,17 @@ Using the offline formatter on the stopped baseline, the SEP key and effaceable 
 
 Four timeout strikes at 80 s intervals followed. No 0x09 or completion of MKB_INIT. Container Manager's staging fcntl was never reached, no containers.sqlite3 existed after shutdown, and no backboardd main or swap begin/layer/end was observed. All 31 samples at 15 s intervals matched the baseline boot logo (SHA-256 `13ccf0a78b240d0c930ab767c6ca33a0451183af596ec0362aca889ff27c74c2`). The systembag hash still matched the unprotected boots.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:076f5146a42b5b178d4fe01129ec5379fe3410d07c3a9783ca61127645548249 -->
+
+## Protected boot decision
+
+Stop before implementing KEY/AES_SEP. The first missing contract on this seed is SKS file-key creation for the system bag itself, not a container file. The [firmware analysis](docs/sep_real_firmware.md#filesystem-key-requests-on-15g77) places class D on the skgs export path. This is a dependency inferred from firmware, not observation of a hardware transaction. A separate decision on that implementation and its validation fixtures is required. Keep the unprotected baseline for comparison.
+
 ## Protected Data format experiment
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
