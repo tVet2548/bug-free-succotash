@@ -74,7 +74,19 @@
 
 <!-- coderabbit-ai-generated-section:v1:3353c810a2b8d50098f131e7bc01abcfabe528f2834cff4f6403eb881a755a65 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:0a82a83097f75980c437b9ecd7f3686a06f4b957f58db0e3e164b5279e77bdd5 -->
+
+## Backboardd launch and display call ownership (9350ea1)
+
+[Named launch and stack evidence](docs/backboardd_launch.md): xpcproxy requests backboardd, then waits before exec for the Sandbox Container Manager RPC (host port 25, message 0x13392fd4). Attempts repeat; exit reason unverified. Container Manager passed the SKS state query. Trace message delivery and the demultiplexer at 0x100018374 next. No behavior patch justified.
+
+The 480-second bounded test attributed all 11 observed IOSurface allocations to mediaserverd/CoreVideo. MobileGestaltHelper and profiled issued the display opens. No backboardd main, swap, changed frame or decoder halt. The second cold start reproduced the launch wait and preserved the same bag SHA-256.
+
 ## Indexed SIMD decoder and display retest (f9e734c)
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 [Audit](docs/simd_display_audit.md): vector and scalar indexed single/double FP fixed. Supplemental SIMD transfer scan over the same sections (mask 0x0e000000, value 0x0c000000) dispatched all 10,656 distinct words across 13 mnemonics using 8 MiB scratch RAM and centered base registers. Acceptance only. Native verifier passed.
 
