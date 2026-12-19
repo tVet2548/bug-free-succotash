@@ -8,7 +8,21 @@
 
 <!-- coderabbit-ai-generated-section:v1:0862ffa7e4992c4e7639d05bc6bf767bc16077571b5c08bdbe8b32024cba6ee7 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:6315954b41a396094d976b683b00edbaa92bc1efbf396f15f11a162fa5a1ff06 -->
+
 # SEP progress
+
+## Phase 2: Document 15G77 selector codecs and reply checks
+
+- Done / Verified: Re-extracted matching kernel and traced codecs, return values and error translation in docs/sep_0x12.md.
+- Blocked / UNVERIFIED: Selector 3 meaning, context protection, wrapping and transitions UNVERIFIED.
+- In progress / Next steps: Implement proven layouts.
+- Latest commit entering phase: fc441a99b716ddeedb72a72c28e05cb7a8f07775
+
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Phase 1: Record public SEP and keybag references
 

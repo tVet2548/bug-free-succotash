@@ -23,7 +23,22 @@ The guest driver at `0xfffffff0069567ac` looks up the codec by selector before c
 
 The selector `0x04` codec writes a little-endian 32-bit context size of 72, then the context, a zero 32-bit result word, one 64-bit argument, two 32-bit arguments, and a 32-bit byte count followed by the optional data rounded up to a multiple of four bytes. The captured body matched this layout and had no trailing data. The VM logs only the result of structural validation; it does not log the context or any arguments.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:f29d579716ad9a41e9a9ac743875c257b9c8c6bd1a2c697a5741db81bad68d9c -->
+
 ## Reply and remaining evidence
+
+Addresses below subtract 0xfffffff000000000 from unslid VAs in the kernel above. AppleSEPKeyStore ID at file 0x1c6e69d. __PLK_TEXT_EXEC at 0x6130000 maps to file 0xc44000. Dispatch 0x6953c50–80 passes selector and object to 0x69567ac. Lookup 0x696c328 accepts indices below 74; entries at 0x773f340 have stride 64 and codec pointer +16.
+
+- 0x696c724/730 reserve 76 bytes and emit 72 plus context; wrappers initialize result +76 to zero. Helpers 0x696c344/4dc transfer u32/u64; 0x696c394 transfers a u32 count then data padded to four bytes. Reply decoder 0x696c76c–7ec consumes declared padded context and copies at most 72 bytes. Processing at 0x696c7f4–910 remains opaque.
+- Create (1): error string file 0x96c653, retry caller 0x69596ac–973c, wrapper 0x695d68c–730, codec 0x6962394. Request +80 u64, +88/+92 u32, +96 counted bytes. After reply context and zero result: u32 (0x6962578), exact consumption check 0x6962588. Caller sign extends handle at 0x695bed0–dc.
+- Selector 3 (load candidate, **UNVERIFIED**): 0x695992c–9940 and 0x695d874–8f4. Codec 0x69627dc: +80 u64, +88 counted bytes (0x6962904/2924); u32 on success, exact consumption 0x6962988–299c. Caller sign extends scalar output.
+- State (4): 0x6962a78–2b68 and 0x6962bb4–2bf8 give the same request shape as 1, then u32 and u64 on success. Volume path 0x6956428–444 tests bit zero of the u32. No wrapped key output observed here.
+- 0x6956be0 returns nonzero signed status; codec failure becomes 0xe00002bc (0x6956b08–b10). Translation 0x695d4b4, table 0x5e58eb0 maps -11 to bad argument and -14 to not ready ([IOReturn.h](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/iokit/IOKit/IOReturn.h)). Actual SEP status for malformed or unknown requests is **UNVERIFIED**.
+- Uninitialized → created → loaded → unlocked is **UNVERIFIED**. The AP does not establish this order, initial flags or key derivation. Prior boot first saw selector 4 with no trailing data. The client wait loop 0x69569d0–6a80 is the expected blocking point, not a sampled guest stack.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 The AP reply path at `0xfffffff006956a70` checks the reply flag and sequence. Byte 3 is a signed status. For a zero status, the little-endian words at bytes 4–5 and 6–7 select the offset and length in the registered output buffer. Selector `0x04` then decodes a context, a result word, and on success a 32-bit result field and a 64-bit result field. These observations describe what the AP checks; they do not establish what state the SEP must maintain or which values a real SEP returns in each case.
 
