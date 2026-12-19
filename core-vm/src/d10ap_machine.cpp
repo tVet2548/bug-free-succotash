@@ -9281,6 +9281,14 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
         }
     }
 
+    // Arm DDI 0487, FMLA/FMLS/FMUL/FMULX (by element), scalar and vector
+    // single/double encodings. Round fused operations once at lane precision.
+    auto indexedFp = [](uint32_t op, uint32_t u, uint32_t sz, double a, double b, double d) {
+        if (op == 9U) return u ? fpMulX(a, b) : a * b;
+        if (op == 5U) a = -a;
+        return sz ? std::fma(a, b, d) : std::fma(float(a), float(b), float(d));
+    };
+
     // 12b-3c. AdvSIMD Vector By Element: MLA/MLS/MUL, SMLAL/UMLAL/SMLSL/UMLSL/SMULL/UMULL{2}, FMLA/FMLS/FMUL/FMULX
     if ((insn & 0x9F000400U) == 0x0F000000U) {
         const bool q = ((insn >> 30) & 1U) != 0U;
@@ -9362,16 +9370,7 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
                     const uint64_t rawD = readVecElem(rd, eLog, i);
                     const double a = (sz == 1U) ? bitsToDouble(rawA) : static_cast<double>(bitsToFloat(static_cast<uint32_t>(rawA)));
                     const double d = (sz == 1U) ? bitsToDouble(rawD) : static_cast<double>(bitsToFloat(static_cast<uint32_t>(rawD)));
-                    // Arm DDI 0487, FMLA/FMLS (by element), vector single/double:
-                    // round once at lane precision, including when Rd aliases Rm.
-                    auto compute = [&](auto x, auto y, auto acc) {
-                        if (opcode == 0x1U) return std::fma(x, y, acc);
-                        if (opcode == 0x5U) return std::fma(-x, y, acc);
-                        if (u && ((x == 0 && std::isinf(y)) || (y == 0 && std::isinf(x))))
-                            return decltype(x)(std::signbit(x) != std::signbit(y) ? -2 : 2);
-                        return x * y;
-                    };
-                    const double r = sz ? compute(a, b, d) : compute(float(a), float(b), float(d));
+                    const double r = indexedFp(opcode, u, sz, a, b, d);
                     writeLocalElem(newLo, newHi, eLog, i, (sz == 1U) ? doubleToBits(r) : floatToBits(static_cast<float>(r)));
                 }
                 cpu.vLo[rd] = newLo;
@@ -9817,7 +9816,7 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
         const uint32_t rn = (insn >> 5) & 0x1FU;
         const uint32_t rd = insn & 0x1FU;
         const uint32_t rmFull = (M << 4) | rmRaw;
-        if ((size >> 1) == 0U && (opcode == 0x1U || opcode == 0x5U || opcode == 0x9U)) {
+        if (size >= 2U && (opcode == 0x1U || opcode == 0x5U || opcode == 0x9U)) {
             const bool validFp = (opcode == 0x9U) || (u == 0U);
             const uint32_t sz = size & 1U;
             if (validFp && !(sz == 1U && L != 0U)) {
@@ -9827,10 +9826,7 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
                 const double a = (sz == 1U) ? bitsToDouble(cpu.vLo[rn]) : static_cast<double>(bitsToFloat(static_cast<uint32_t>(cpu.vLo[rn])));
                 const double b = (sz == 1U) ? bitsToDouble(rawB) : static_cast<double>(bitsToFloat(static_cast<uint32_t>(rawB)));
                 const double d = (sz == 1U) ? bitsToDouble(cpu.vLo[rd]) : static_cast<double>(bitsToFloat(static_cast<uint32_t>(cpu.vLo[rd])));
-                double r = 0.0;
-                if (opcode == 0x1U) r = d + a * b;
-                else if (opcode == 0x5U) r = d - a * b;
-                else r = (u == 1U) ? fpMulX(a, b) : (a * b);
+                const double r = indexedFp(opcode, u, sz, a, b, d);
                 cpu.vLo[rd] = (sz == 1U) ? doubleToBits(r) : floatToBits(static_cast<float>(r));
                 cpu.vHi[rd] = 0ULL;
                 cpu.pc = nextPc;

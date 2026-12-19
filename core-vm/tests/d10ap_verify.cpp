@@ -1915,6 +1915,9 @@ int main() {
         checkIndexed(0x4F8610A7U, 0x400000003F800000ULL, 0x40000000ULL, 0x40C0000040400000ULL); // 4S, S[0]
         checkIndexed(0x0FB610A7U, 0x400000003F800000ULL, 0x4000000000000000ULL, 0x40C0000040400000ULL); // 2S, S[1]
         checkIndexed(0x4FC610A7U, 0x3FF0000000000000ULL, 0x4000000000000000ULL, 0x4008000000000000ULL); // 2D, D[0]
+        checkIndexed(0x5F8610A7U, 0x3F800000U, 0x40000000U, 0x40400000U); // FMLA S7, S5, V6.S[0]
+        checkIndexed(0x5FC650A7U, 0x3FF0000000000000ULL, 0x4000000000000000ULL, 0xBFF0000000000000ULL); // FMLS D7
+        checkIndexed(0x5FC690A7U, 0x3FF0000000000000ULL, 0x4000000000000000ULL, 0x4000000000000000ULL); // FMUL D7
         // 15G77 guest halt: FSUB with destination aliasing its first source.
         emitMov64(code, 0U, 0x4080000040400000ULL); // 4, 3
         emitMov64(code, 1U, 0x3f80000040000000ULL); // 1, 2
@@ -1935,7 +1938,7 @@ int main() {
         code.push_back(0xEB03005FU); // CMP X2, X3
         pushFail();
         // FMLA D0, D5, V5.D[1] -> 4.0 + 1.5 * 2.5 = 7.75 (0x401F000000000000)
-        code.push_back(0x5F4518A0U); // FMLA D0, D5, V5.D[1]
+        code.push_back(0x5FC518A0U); // FMLA D0, D5, V5.D[1]
         code.push_back(0x9E660002U); // FMOV X2, D0
         emitMov64(code, 3U, 0x401F000000000000ULL); // 7.75
         code.push_back(0xEB03005FU); // CMP X2, X3
