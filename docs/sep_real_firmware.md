@@ -395,7 +395,44 @@ Class wrapping: type zero takes 0x10eda4–e4, yielding flags 1 for 8/11 and 3 o
 
 For ordinary type-0 file keys the AP new-key path sets flags 0 or 2 at 0x6955cd8–ce8. Neither sets bit 2 (alternate block path 0x10e10a → 0x10e1fa) or bit 3 (derived input at 0x10e12c). The direct branch uses the selected record +8 and length 32 at 0x10e14a → 0x10e2ca–d0. The inverse branch uses +8 at 0x10e45c → 0x10e404. Record type 1 instead takes 0x10e0bc–c8 and 0x10e3ba–bc. Do not assume the direct path for class B.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:2e9d99c23ef2b1426152f9f6a694db9e8b799c2fa8d240106be8b64114c02e0d -->
+
 **New internal operation.** After wrapping or unwrapping, classes outside 6–14 require another service (0x111858–7a and 0x111f8a–b0). Both pass 32 bytes and a 64-byte output capacity to 0x11e67e; success sets an output flag to 2. 0x11e12c–140 resolves service tag 0x736b6773 into VA 0x5ed64. 0x11e608–620 sends a 72-byte buffer via 0x142a9a with r1=0x65, r2=0x4e22 and r3=6. The reply length is checked and returned at 0x11e626–640. Create branches to −1 at 0x1119d6 on failure. This is an internal SEPOS message, not a new endpoint 0x12 selector seen on UART. The VM has no verified equivalent for this export. Returning plaintext or assuming a fixed 64-byte result would guess the service contract. No protected boot was attempted.
+
+### SKGS export: policy and hardware boundary (15G77)
+
+Offsets below are in the decrypted payload (SHA-256 `e19696475743a35cd7e4046b0f3a86ad02762c4377e7dc20489ffd95c0fb1f6f`). The 32-byte input is submitted to AES_SEP with a wrapping policy. The response includes both a hardware result and a policy CMAC. Neither the system-bag secret nor the virtual device key is established as a substitute for the hardware keys.
+
+**Registration.** The raw scan found no ASCII `skgs` and one little-endian `sgks` at 0xf1448, including the zero-padded form. Thumb MOVW/MOVT constructions of 0x736b6773 start at 0xc23a6, 0xea0e6, 0xea6c8, 0xec8e2, 0xedef4, 0xee1e4, 0x11e12c, 0x12addc, 0x153d7e, 0x15f660 and 0x17bbd8.
+
+The registration words at 0xf1448 are (tag, 0, 0x170d5, 0x1000). In sepServices (image 0xdb000, text VA 0x8000), clearing the Thumb bit and adding 0xd3000 gives 0xea0d4. This routine constructs the tag at 0xea0e6, calls 0xdc134 at 0xea0ee and supplies table VA 0x1e500 at 0xea1cc–0xea1e8. Row 0xf1500 (0x65, 0x4e22, 0x172c5, 0x1ee90) resolves to **0xea2c4**, the receiver. Source strings: service_skg.c at 0xef84c and sidp_skg.c at 0xefb9d.
+
+**Request and policy.** At 0xea2d8–0xea2e2 the receiver reads 72 bytes with flag 6. At 0xea2e8–0xea2fc it invokes 0xe9ba2 with byte length at +0, flags word at +4, data at +8 and 64 bytes of output space at +8. Failure returns −1 at 0xea302–0xea30a; success writes the actual length byte and sends 72 bytes at 0xea326–0xea336. For the SKS caller at 0x11e67e (32 bytes, zero flags), 0xe9be8 invokes 0xe9ad8. Default 0x418 at 0xe9b04, packing through 0xe9b70, length contribution 0x8000 at 0xe9b80–0xe9b84 and 0x10000 at 0xe9b9a yield **0x1b020**.
+
+**Hardware submission.** 0xe9c10 → 0xe9cd2 → 0xe9ff0 opens cached AESS (0x41455353, 0xea000–0xea012). SEPDrivers (image 0xb3000, text VA 0x8000) binds AESS to AES_SEP at 0xb94de–0xb94f6 (string 0xc75e2). Dispatch at 0xb9fd0–0xb9fdc:
+
+- 0x4259 (0xe9c40–0xe9c4a): 0xba110 → 0xba79e writes eight input words to register offsets +0x40…+0x5c at 0xba7d0–0xba804.
+- 0x4260 (0xe9c50–0xe9c5e): 0xba276–0xba282 stores policy at driver object +0x870 and flag at +0x874.
+- 0x4258 (0xe9c64–0xe9c7c): low bit clear selects operation 5 (otherwise 0x1b). 0xba0c2 → 0xba2e8; table branch 0xba3be → 0xba3e6 selects 0x200, combined with 6 at 0xba42a → 0xba4c4. The driver writes 0x206 to +8 and 1 to +4 (0xba50e–0xba516, 0xba538–0xba53c; writer 0xbbdec–0xbbdf2), polls via 0xb9aa4, then saves registers +0x60…+0x7c at object +0x850 (0xba54e → 0xb98ca–0xb9908).
+
+**Policy authentication.** 0xba566 calls 0xb9916 (`_cmac_wrapping_policy`, 0xc774c). It resubmits the saved block at 0xb9946–0xb998a, selects opcode 8 for operation 5 at 0xb998c–0xb99ae, then writes the policy to +0x5c and starts opcode 0x28 at 0xb9a5a–0xb9a86. Object flag +0x875 is set at 0xb9a90.
+
+**Reply data relative to message +8.** 0xbad7c–0xbadde calls 0xb9d4a with that flag set. The service reads the returned count at 0xe9c94–0xe9ca8 and checks the region at +16 for a 64-byte result at 0xe9cae–0xe9cc0.
+
+| Bytes | Value on this path | Evidence |
+|---|---|---|
+| 0–3 | Little-endian policy 20 b0 01 00 | 0xb9d94–0xb9db0 |
+| 4–15 | Zero padding | Same 32-byte clear |
+| 16–31 | Policy CMAC from registers +0x70…+0x7c | 0xb9db2–0xb9df8; all-zero rejection 0xb9dfa–0xb9e08, diagnostic 0xb9e46 / 0xc77b2 |
+| 32–63 | Saved AES_SEP output | Header copy 0xb9e0a–0xb9e18, append 0xbadb2–0xbadc0 |
+
+**Key source and limit.** 0xba932 and 0xbaa64 call 0xb9e52 with modes 1 and 0. It opens KEY at 0xb9e68–0xb9e72 and sends two-word [role, mode] requests via 0x44b7: wrapping (4, 0xb9e86–0xb9e98), authentication (5, 0xb9eaa–0xb9ebc), subkey (6, 0xb9ece–0xb9ee0). Diagnostics: 0xc77d5, 0xc77f1, 0xc7814, 0xc7833. This identifies driver dependencies, not which keys directly feed each opcode. The trace does not establish UID derivation, a provisioned class root, salts, rounds or a software equivalent of 0x206. The VM's S8000Aes block operations (d10ap_machine.cpp:4593,4625) do not implement this KEY/AESS contract.
+
+**Verification and stop.** Isolated Thumb execution in Unicorn 2.1.4 reproduced policy 0x1b020 and a 64-byte driver reply using synthetic register words 0x70, 0x74, 0x78, 0x7c and saved bytes 0…31 with memory helpers stubbed. This checks assembly only. A separate KEY/AES_SEP model and independent known-answer fixtures for export and consumption are needed before enabling SKS 0x10/0x09 and protected Data. No reformat or guest boot was performed.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
