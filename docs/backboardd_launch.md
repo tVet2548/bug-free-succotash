@@ -36,7 +36,19 @@ The initial EL0 attribution attempt printed PID 0. Guest kernel translations mus
 
 <!-- coderabbit-ai-generated-section:v1:b3d9ba95a9771d1de2c5af2d5d9453f76c21f98f34021b80a84ddf220e919fc3 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:dd221ec35b01b60bbb258be1f9acff71bcd266493c73b7fc68a61a535451eb0e -->
+
+## What the container handler checks
+
+Container Manager's startup reads the upcall service name at 0x1000406fe, calls bootstrap_check_in at 0x10000c680 and installs and resumes a dispatch source at 0x10000c6dc–734. Its event block at 0x1000182e0–2f0 calls dispatch_mig_server with demux 0x100018304 and a minimum request size of 0x38. The live demux and kernel return establish usable routing for the tested request, even though startup initially leaves a queue.
+
+The request branch 0x1000183e8–418 checks the ID, complex bit, descriptor count, 0x38-byte size and descriptor type. At 0x100018524–570 the handler copies the audit token from the trailer and extracts the caller identity through audit_token_to_au32. The named handler is server_get_process_containers (cstring +0x3fff2). It looks up the requested code signature, application, app group and system group IDs (+0x40010/+0x4004f/+0x4006e/+0x4008b, referenced at +0x186bc/+0x18710/+0x18758/+0x187c0). Paths through sharedClientConnection at +0x18914 and dataContainerTypeForIdentifier: at +0x18978 resolve container information. These are observed static branches; the trace does not assert that each is taken for every request. No missing IOKit class or earlier failed provisioning job was demonstrated in this exchange.
+
 ## Next observation point
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 The receiver is present in the guest binary. At unslid containermanagerd 0x100018374–390, the demultiplexer reads the Mach message ID at header+0x14 and selects the 0x13392fd4/0x13392fd5 pair. It builds a reply with ID +100 at 0x1000183dc before checking the particular message at 0x1000183e8. Sandbox expects 0x13393038 after its RPC returns (0x6b0d0cc–d4). That matches 0x13392fd4 + 100; the request ID is also present at kernelcache file offset 0xaf72e4.
 
