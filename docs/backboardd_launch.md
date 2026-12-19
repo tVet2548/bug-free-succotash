@@ -22,7 +22,17 @@
 
 <!-- coderabbit-ai-generated-section:v1:f098e1601ad7b74b1b4ffa246b52455493334c909da5e1fb02fa9282b6b93c8f -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:759711758e383acdf2ae665c46716d62e963a9c2eb9a6b02a3f0938bbd7a35f5 -->
+
+## Backboardd staging failure
+
+15G77 containermanagerd baseline at 11:58:13.579: +0x272a0 received com.apple.backboardd, create=1, class 12. The actual system-container dispatch is +0x18cdc (UID 501, class 12), distinct from +0x18c5c. The method list at +0x5adb8 identifies the implementation. The first recorded creation failure is MCMErrorDomain 7 at +0x282e0/+0x282f0 (“Failed to create staging dir”). The subsequent cleanup at +0x277a4 calls _moveItemAtURLToDeathRow:isDir:startDeletionThread:error: and returned false at +0x277a8. The branch at +0x277c4 fell through to “Failed to remove staging dir” at +0x277f4, code 9 at +0x27804. The code getter +0x2784c returned 9 and +0x27854 wrote it to the out parameter. The caller saw nil at +0x18ce4 at 11:58:16.865, then cleared success at +0x18d24. PID 59's Sandbox denial followed at .881. The numeric 9 is an MCM error, not a POSIX errno.
+
 ## Container reply status on 15G77
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 The stock executable's entitlement com.apple.security.system-container is Boolean true. It contains neither a path nor a UUID. Its seatbelt profile is backboardd. Its CodeDirectory identifier and launchd label are com.apple.backboardd; the launch plist runs /usr/libexec/backboardd as mobile.
 
