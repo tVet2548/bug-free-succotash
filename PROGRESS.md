@@ -46,7 +46,19 @@
 
 <!-- coderabbit-ai-generated-section:v1:192ec8879c3b15edd210abffc6325ba85749676b74027004acb278d16092330a -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:abc729e19a0cb4bd3f5637fb9ab53d43c917cd61b1e02970c38a60116d79c95e -->
+
+## 15G77: one-time VM restore and cold boot comparison
+
+Use the native runner with IOSVM_SEP_OPENSSL and libcrypto. The synthetic data partition is a sparse 1 GiB HFS+ image in sep-state/data-v1.hfs. Initialization writes the encrypted VM bag into /keybags/systembag.kb before publication. Existing volumes are reopened and authenticated; a bad key or file aborts startup. The reader supports the original seed catalog and extent only. A moved record or reallocated file needs a general HFS+ reader. The original seed and initialized image both triggered a minor volume header warning in Linux fsck.hfsplus.
+
+Two separate processes (timeout 180, stop at 175 s) ran on one new state directory. First boot provisioned, second loaded the same file (identical SHA-256). Both returned method 14 = 0, reached keybagd +0x24e00 and +0x24f20 (exit 0 at +0x24f38) then requested SKS 0x1b, 88 bytes. This proves VM-side disk reload and guest state query, not a guest load via selector 3. See [format and scope](docs/sep_real_firmware.md).
+
 ## 15G77 restore provisioning: backend and durable volume needed
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 - Verified the [restore sequence and SKS save contract](docs/sep_real_firmware.md): create without a passcode, save the bag file, set system, conditionally map the volume, unload. Cold boot flags are unverified.
 - This branch has the virtual SEP key and error replies but no create/save implementation. The synthetic HFS+ volume's writes are lost on shutdown. Integrating a one-time hook requires both the backend and durable guest storage bound to the same key.

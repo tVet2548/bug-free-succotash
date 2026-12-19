@@ -1,5 +1,7 @@
 #include "d10ap_sep_keystore.h"
+#include "system_bag_volume.h"
 #include <cassert>
+#include <filesystem>
 
 int main() {
     using namespace iosvm;
@@ -24,6 +26,34 @@ int main() {
     VirtualSystemBag::Blob blob{};
     std::memcpy(blob.data(), reply+84, blob.size());
     auto plist = bag.encode(blob);
+    // Reopen the actual seeded disk with a fresh key store. Losing the
+    // binding key or damaging the saved blob must not call init again.
+    char path[] = "/tmp/bag-XXXXXX";
+    assert(mkdtemp(path));
+    RestoreVolume volume;
+    int creates = 0;
+    auto init = [&](int fd) {
+        ++creates;
+        return bag_volume::install(fd, plist);
+    };
+    auto reload = [&](int fd) { return bag_volume::reload(fd, loaded, key); };
+    assert(volume.open(path, true, init, reload));
+    assert(volume.close());
+    assert(volume.open(path, true, init, reload));
+    VirtualSystemBag::Blob saved{};
+    assert(loaded.save(VirtualSystemBag::system, saved) && saved == blob);
+    loaded.reset();
+    key[1]++;
+    assert(!volume.open(path, true, init, reload));
+    key[1]--;
+    assert(volume.open(path, true, init, reload));
+    assert(volume.write(bag_volume::block * 4096, key.data(), 1));
+    loaded.reset();
+    assert(!volume.open(path, true, init, reload));
+    assert(!loaded.active() && creates == 1);
+    assert(volume.close());
+    std::filesystem::remove_all(path);
+
     assert(loaded.restore(key, plist));
     loaded.reset();
     key[1]++;
