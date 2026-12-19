@@ -356,7 +356,15 @@ SpringBoard entry candidates at +137/+133 s (instruction 0xa9bc5ff8 at executabl
 | sas, sgpe | Predicates on +0x14c and +0x84/+0x148 (0x11475a–7e). |
 | srcd, sr | Optional +0x214/+0x218 pair at 0x1147a8–ba and cleared trailing field. |
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:a96c6c5e1550b78c65cb545f6e29713db1837372f3c5c822e288d9796c9213a7 -->
+
 The VM models the same zero flags as selector 4, unlocked state (0x10f9b0–c2 with bit 1 clear), no counters, timer, list or optional data. Both modes 0 and 1 project this state to zero. These are model inputs, not measurements from an enrolled device. 0x10b4d2–0x10b600 encodes SEQUENCE pairs; 0x10b014 sorts and emits a constructed SET at 0x10b154–5c. The zero-state dictionary is 91 bytes. The reply uses the existing context, zero result, LE32 count at +80 and dictionary at +84 plus one alignment byte (0x102002, 0x1200a2–c6), 176 bytes total. AP 0x695ef7c–90 copies out only on success; 0x695bb38–60 translates status and forwards the counted buffer. MobileKeyBag +0x1d944–5c checks the IOKit result before decoding.
+
+Live verification: Container Manager PID 64 reached 0x695bb14 then 0x695bb38 at +85 s and +78 s, about 1 ms apart per run. 28 then 16 successful SKS 25 replies, no timeout strikes before the [CPU halts](display_path.md). No backboardd main signature. This resolves the synchronous device-state wait but does not prove the outstanding sandbox RPC was serviced. In run 2 DataMigration PID 136 reached 0x69553f4 → 0x6955408 → 0x69554b4 and method 34 returned 0xe00002f0 at 0x695a440, then a device-state call returned. The bag SHA-256 remained 930f70ef9b3925a92a4d855bf205985ac1557182d49d4fe9da87758f037fb6d9 before and after both runs.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 

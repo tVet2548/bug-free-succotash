@@ -60,7 +60,21 @@ The host copies the whole surface without accumulating rectangles. The guest mus
 
 #### Console reservation
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:50a568b9fcf8cab39c9589c7435a73187c6f626d9ae0fcb3789ed12320eb32f5 -->
+
 Verbose APFS boots now place the 750×1334 console in the last 4 MiB of the backing allocation, PA 0x85fc00000 for 1.5 GiB. Both boot-argument memory sizes count from physBase, which includes kernelLoadOffset, up to that exclusive limit. The loader rejects overlap with the boot arguments. The synthetic APFS guest reads the video base from x0's boot arguments instead of assuming the previous address. The host still recognizes the former console offset for snapshot watchdog classification. Use a cold boot to get the new memory map.
+
+#### Validation at 55c7792 and 069f230
+
+Both native runs used timeout 480, 475 s internal cutoff, 15-second samples, opt-in scratch PC probes and the same persisted Data volume. Both ended earlier (exit 3). At +319 s the first halted at 0x1aab8f7dc on 0x4ea0d631, FSUB V17.4S,V17.4S,V0.4S. The vector 3-same decoder had add/subtract under opcode 0x1b instead of 0x1a. After correcting dispatch and passing the exact instruction regression, the second stopped at +309 s on 0x4f8610a7 (FMLA V7.4S,V5.4S,V6.S[0]) at 0x1aab9d15c. The indexed FP decoder excludes size 2 via its size >> 1 guard. Neither run establishes UI readiness.
+
+Every sample (21 then 20) matched the early RGB image and original RGBA SHA-256. XNU wrote at 0x85fc00000 with pitch 3000. Both runs held at 501680 writes, no detected base change, including beyond the prior +261 s onset. The last samples counted 18782 and 17763 disp0 writes respectively. User-space probes matched 16 bytes at the page offsets listed above from the actual dyld image. Each run hit GetMainDisplay and Open three times and IOSurfaceCreate four then seven times. No SwapBegin, SwapSetLayer or SwapEnd match. No user-space PID was resolved at these entries. The control and patched runs also differ in SKS support, so the comparison alone does not isolate causality. Direct writer traces establish the old overlap.
+
+Neither backboardd probe fired. The short SpringBoard prologue probe hit multiple times without confirmed launchd exit evidence; do not infer process lifetime. No changed frame to export on either patched run.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 

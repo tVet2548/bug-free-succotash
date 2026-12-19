@@ -64,7 +64,19 @@
 
 <!-- coderabbit-ai-generated-section:v1:519773cb5cd7c8ed943c4cf211754fed7aece5a3b6d9b1e2a60546005ab45017 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:bd35949007dfb87375a685cf75f03c315b0374111aea1e78d493bd172d336394 -->
+
 # SEP progress
+
+## Device state and console isolation (069f230)
+
+[SKS 0x19](docs/sep_real_firmware.md) now returns to Container Manager. No strikes or observed backboardd entry before the next CPU halt. [Display](docs/display_path.md): unrelated memory writes explained the old bands. The reserved console kept all 41 samples at the early image; IOSurfaceCreate and display open observed, no swap. Same authenticated bag SHA across both cold starts. Native and storage tests passed.
+
+Both timeout-480 attempts stopped early. FSUB dispatch corrected after the first. Next: indexed FMLA 0x4f8610a7 at 0x1aab9d15c (+309 s), then recheck the backboardd launch and display path. No confirmed home screen.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## 15G77 system selection and device-state wait (a750da9, a9d3d2f)
 
