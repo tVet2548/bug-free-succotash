@@ -38,13 +38,41 @@ Sandbox 0x6b0cfd4–fe0 requests host special port 25. Its strings `HOST_CONTAIN
 
 Evidence places the wait before backboardd image startup. It does not show a missing display interface or authorize changing the Sandbox request, skipping its policy check, or forcing a reply. No behavior patch is justified by this trace.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:2e8158f3028334835e99d3345bd9914bfc50b762f9e9c7cbc006c1acd487dc1b -->
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:aa8075abbc59e985ca736786020b451d67b60f60ca9efabc9a20f7e3dbdff3bd -->
+
+## Boot validation
+
+The full diagnostic boot used `VM_SECONDS=475 timeout 480 /tmp/bootbb /tmp/guest` and exited normally after 15,854,731,264 instructions. Eight named requests, two display opens and eleven IOSurfaceCreate calls were recorded. There were no decoder halts, backboardd main matches, swap begin/layer/end calls or changed pixels. All 31 samples matched SHA-256 13ccf0a78b240d0c930ab767c6ca33a0451183af596ec0362aca889ff27c74c2.
+
+The shorter repeat used `VM_SECONDS=240 timeout 480 /tmp/bootbb2 /tmp/guest`. It exited normally after 8,311,173,120 instructions. All 16 samples matched the same image. It independently attributed a display open to MobileGestaltHelper (PID 85) and had no IOSurfaceCreate, backboardd entry match or swap in its shorter window. Both boots loaded the existing bag and reached DONE MKB_INIT. The bag SHA-256 was 930f70ef9b3925a92a4d855bf205985ac1557182d49d4fe9da87758f037fb6d9 before and after both boots.
+
+## Repeat with direct process attribution
+
+<!-- /coderabbit-ai-generated:v1 -->
+
+In the 240-second repeat the named exec request at +75.0 s resolved directly to xpcproxy PID 59. Six snapshots from +91.0 to +161.1 s show it sleeping in the same Sandbox RPC. PID 94 made a fresh named request at +166.2 s and was in the same RPC at +175.1 s; PID 106 retried at +207.9 s. At about +226 s all three PIDs were absent from the live proc hash. No backboardd main entry, exit status or terminating signal was captured. A supplementary probe incorrectly treated x0 at 0x7432fd4 as a proc pointer; its implausible PID records are excluded. Direct exec names and the independently checked thread/root evidence establish the wait and retries.
+
 ## Display call ownership
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
 For the first diagnostic boot, independently read the live guest process/thread tables and matched the probe's TTBR0 root to the thread's map and pmap. XNU loads the active map from thread+0x348 and pmap from map+0x48 (0x71ed958–64). It loads the table base from pmap+8 and inserts the ASID from +0x20 before writing TTBR0 (0x71ec678–8c). Comparing roots without the ASID fixes the earlier PID 0 attribution issue.
 
-All 11 observed IOSurfaceCreate calls, +398.3–414.1 s, used root 0x80e4baf80, mediaserverd PID 25. At unslid 0x183fadb64 CoreVideo calls IOSurfaceCreate (0x181fe0cac); all calls returned to 0x183fadb68. These are surface allocations from a media process; no swap was seen. The prior 15-call run lacked roots and cannot be attributed call by call retrospectively.
+All 11 observed IOSurfaceCreate calls, +398.3–414.1 s, used root 0x80e4baf80, mediaserverd PID 25. At unslid 0x183fadb64 CoreVideo calls IOSurfaceCreate (0x181fe0cac); <!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:9727b4191fdf091976c906e0569e6aac303317d9be81b705de3ea3684f11dd6c -->
+
+all entry probes recorded link register 0x183fadb68
+
+<!-- /coderabbit-ai-generated:v1 -->. These are surface allocations from a media process; no swap was seen. The prior 15-call run lacked roots and cannot be attributed call by call retrospectively.
 
 The two display opens came from MobileGestaltHelper PID 85 (root 0x80e4ba880) and profiled PID 91 (0x80e4bba40). Their GetMainDisplay return addresses were libMobileGestalt 0x181469bec and 0x18146a36c. Both sites refer to MGIOMFBSupport.c (cstring at 0x1814790ab).
 
