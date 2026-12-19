@@ -72,7 +72,7 @@ public:
 
     void onUartLine(const std::string& line);
     void onVideoConsoleOutput();
-    void onSharedCacheAccess();
+    void onUserspaceExecution();
     void onGpuFramePresented();
     void setSpringBoardPhase(bool active);
 
@@ -99,7 +99,7 @@ private:
     uint64_t bootStartMs_ = 0;
     uint64_t lastUartMs_ = 0;
     uint64_t lastVideoMs_ = 0;
-    uint64_t sharedCacheMs_ = 0;
+    uint64_t firstUserspaceMs_ = 0;
     uint64_t lastGpuFrameMs_ = 0;
     bool springBoardActive_ = false;
     bool progressExtendedLogged_ = false;

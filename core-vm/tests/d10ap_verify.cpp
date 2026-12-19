@@ -2008,12 +2008,12 @@ int main() {
             boot.start([&](WatchdogState, const std::string&) { aborted.store(true); },
                        40, 100, 200, 500, [](std::string&) { return true; }, 800);
             std::this_thread::sleep_for(std::chrono::milliseconds(320));
-            boot.onSharedCacheAccess();
+            boot.onUserspaceExecution();
             std::this_thread::sleep_for(std::chrono::milliseconds(610));
-            assert(!aborted.load()); // Past the original cap plus cache grace.
-            boot.onSharedCacheAccess();
+            assert(!aborted.load()); // Past the kernel cap, within the userspace window.
+            boot.onUserspaceExecution();
             std::this_thread::sleep_for(std::chrono::milliseconds(310));
-            assert(aborted.load()); // Repeated faults cannot renew it.
+            assert(aborted.load()); // Repeated notifications cannot renew it.
             boot.stop();
         }
 
@@ -6056,16 +6056,22 @@ int main() {
         std::ofstream out(tempRoot / "firmware" / "kernelcache.raw", std::ios::binary);
         out.write(reinterpret_cast<const char*>(kernel.data()), kernel.size());
         out.close();
-        assert(vm.start(cfg));
+        auto bootCfg = cfg;
+        bootCfg.watchdogAutoAbort30s = true;
+        assert(vm.start(bootCfg));
         bool passed = false;
+        bool sawUserspace = false;
         for (int i = 0; i < 30 && !passed; ++i) {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            for (const auto& line : DualLogger::instance().recentLines(LogStream::UartKernel, 12))
+            for (const auto& line : DualLogger::instance().recentLines(LogStream::UartKernel)) {
+                if (line.find("[BOOT_PROGRESS] First EL0 instruction fetched") != std::string::npos)
+                    sawUserspace = true;
                 if (endsWith(line, "] U")) passed = true;
+            }
         }
         vm.stop();
-        assert(passed);
-        std::cout << "EL0 SVC and ERET OK\n";
+        assert(passed && sawUserspace);
+        std::cout << "EL0 SVC, ERET and watchdog milestone OK\n";
     }
     fs::remove_all(tempRoot, ec);
     std::cout << "d10ap_verify PASSED: timebase=24000000Hz patched (32/64-bit), CNTFRQ/CNTPCT/CNTVCT/CTL verified, /chosen random-seed=64B + nvram=8192B verified, prealigned-mmap OK, Kryo280 pin + UART OK, snapshot round-trip OK, ARM64 ISA (CLZ/CLS/PMULL/SHL/ScalarFP/FixedPt) OK, XNU 16K MMU + SW-TLB + OSUnserializeXML Base64 + TLBI + FIQ OK, ARMv8 Crypto (AES/SHA1/SHA256) KAT OK, AIC Mask/IRQ40 Regression OK, AdvSIMD Scalar 0x7e61d800 Regression OK, ProgressWatchdog + FastDecodeCache OK, ArmIoWdtClock + WdtMmio + SafeModeReset OK, AppleT8010IOClockTable OK, Armv8ExclusiveMonitor OK, ApplePmgrOptionalBridgeMask OK, AppleAicIpidMask44 OK, ApplePmgrVoltageStates OK, ScalarFpCompareSelect OK, AppleEmbeddedPcieNvmeDartCow OK, IoMobileFramebufferDisp0 OK, AppleT700XTempSensor OK, RootfsDiscoveryAndStorage OK, T8010DartDirectL2AndApciePriority OK, AppleT8010Pmgr0x80230PsConvergence OK, AppleT8010PmgrVvfcPcoreSplit OK, T8010GpuFenderAndApcieCtrl OK, D10ApRangesAndS3eClass018002 OK\n";
