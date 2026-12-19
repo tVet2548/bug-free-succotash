@@ -291,6 +291,7 @@ struct DeviceTreeSummary {
     bool hasPmgrNode = false;
     uint64_t pmgrRegPhys = 0;
     uint64_t pmgrRegSize = 0;
+    bool hasD10BridgeCounters = false;
     uint32_t pmgrBridgeCount = 0;
     uint32_t pmgrOptionalBridgeMaskBefore = 0;
     uint32_t pmgrOptionalBridgeMaskAfter = 0;
@@ -974,6 +975,14 @@ void patchArmIoClocksRec(const DtNode& armIoRoot,
     if (isPmgrDeviceNode(nodeName, compatList)) {
         out.hasPmgrNode = true;
         resolveArmIoRegRegion(armIoRoot, node, out.pmgrRegPhys, out.pmgrRegSize);
+        // D10 reg[21] is a second PMGR window, outside the normal SoC range.
+        const auto* regs = findDtProp(node, "reg");
+        if (compatList.find("pmgr1,t8010") != std::string::npos && regs &&
+            regs->value.size() >= 22 * 16) {
+            const auto* bridge = regs->value.data() + 21 * 16;
+            out.hasD10BridgeCounters = readLe64(bridge) == 0x600010000ULL &&
+                                       readLe64(bridge + 8) == 0x5000;
+        }
         uint32_t bridgeCount = 0U;
         if (const DtProperty* pBridges = findDtProp(node, "#bridges")) {
             bridgeCount = static_cast<uint32_t>(readDtUint(*pBridges));
@@ -3185,7 +3194,7 @@ LoadedXnuImage loadXnuKernelIntoGuestRam(
     if (apfsRootPartition != 0U) {
         // Namespace 1 is disk0. The 15G77 restore image puts the system in the
         // first volume of its APFS container. XNU falls back to Apple_HFS without rd.
-        if (videoConsole) bootCmdLine = "-v serial=0 debug=0x100 apcie=0x103 acc_system_id=1";
+        if (videoConsole) bootCmdLine = "-v serial=3 debug=0x100 apcie=0x103 acc_system_id=1";
         bootCmdLine += " rd=disk0s" + std::to_string(apfsRootPartition) + "s1";
     }
 
@@ -3268,6 +3277,7 @@ LoadedXnuImage loadXnuKernelIntoGuestRam(
                     result.hasPmgrNode = dtSum.hasPmgrNode;
                     result.pmgrRegPhys = dtSum.pmgrRegPhys;
                     result.pmgrRegSize = dtSum.pmgrRegSize;
+                    result.hasD10BridgeCounters = dtSum.hasD10BridgeCounters;
                     result.pmgrBridgeCount = dtSum.pmgrBridgeCount;
                     result.pmgrOptionalBridgeMaskBefore = dtSum.pmgrOptionalBridgeMaskBefore;
                     result.pmgrOptionalBridgeMaskAfter = dtSum.pmgrOptionalBridgeMaskAfter;

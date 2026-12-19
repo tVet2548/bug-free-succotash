@@ -581,6 +581,7 @@ private:
 
     AicState aic_{};
     std::atomic<bool> aicHasPending_{false};
+    std::array<uint32_t, 2> bridgeCounterControls_{};
     std::string uartLineBuf_;
     std::string guestClipboardCache_;
     uint64_t uartLinesCount_ = 0;

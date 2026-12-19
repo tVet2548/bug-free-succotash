@@ -4704,7 +4704,7 @@ int main() {
         const auto apfsLogs = DualLogger::instance().recentLines(LogStream::UartKernel, 32);
         assert(std::any_of(apfsLogs.begin(), apfsLogs.end(), [](const std::string& l) {
             return l.find("[XNU_LOADER_DT_DIAG]") != std::string::npos &&
-                l.find("-v serial=0") != std::string::npos &&
+                l.find("-v serial=3 debug=0x100") != std::string::npos &&
                 l.find("rd=disk0s2s1") != std::string::npos;
         }));
         // Repeat with the full EFI System Partition GUID from the restore DMG.

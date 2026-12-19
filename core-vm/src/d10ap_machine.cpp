@@ -561,6 +561,7 @@ bool D10ApMachine::start(const VmBootConfig& cfg) {
         uartLineBuf_.clear();
         uartLinesCount_ = 0;
         uartRegs_.fill(0U);
+        bridgeCounterControls_.fill(0U);
         insnCount_.store(0);
         gpuFramesPresented_.store(0);
         guestFbWrites_.store(0);
@@ -1215,6 +1216,7 @@ SnapshotResult D10ApMachine::loadSnapshot(const std::string& snapshotPath, const
         uartLineBuf_.clear();
         uartLinesCount_ = hdr.uartLinesCount;
         uartRegs_.fill(0U);
+        bridgeCounterControls_.fill(0U);
         insnCount_.store(hdr.insnCount);
         gpuFramesPresented_.store(0);
         fbOffset_.store(hdr.fbOffset, std::memory_order_release);
@@ -4650,7 +4652,7 @@ void D10ApMachine::flushUartChar(char ch) {
             const std::string completed = uartLineBuf_;
             uartLineBuf_.clear();
             uartLinesCount_++;
-            DualLogger::instance().log(LogStream::UartKernel, completed);
+            DualLogger::instance().guestUart(completed);
             watchdog_.onUartLine(completed);
         }
     } else if (uartLineBuf_.size() < 512) {
@@ -4840,6 +4842,12 @@ uint64_t D10ApMachine::readPhysicalAtPa(uint64_t paddr, uint8_t sizeBytes, const
 
     if (paddr >= kD10ApSlirpNicBase && paddr < kD10ApSlirpNicBase + kD10ApSlirpNicSize) {
         return readSlirpNicMmio(paddr - kD10ApSlirpNicBase);
+    }
+
+    // ApplePMGR::_readBridgeByteCounters (docs/pmgr.md). No modeled traffic.
+    if (loadedKernel_.hasD10BridgeCounters && sizeBytes == 8 &&
+        (paddr == 0x600014108ULL || paddr == 0x600014110ULL)) {
+        return 0;
     }
 
     if ((paddr >= kD10ApPmgrBase && paddr < kD10ApPmgrBase + kD10ApPmgrSize) ||
@@ -5181,6 +5189,13 @@ void D10ApMachine::writePhysicalAtPa(uint64_t paddr, uint64_t value, uint8_t siz
 
     if (paddr >= kD10ApSlirpNicBase && paddr < kD10ApSlirpNicBase + kD10ApSlirpNicSize) {
         writeSlirpNicMmio(paddr - kD10ApSlirpNicBase, value);
+        return;
+    }
+
+    if (loadedKernel_.hasD10BridgeCounters && sizeBytes == 4 &&
+        (paddr == 0x600014100ULL || paddr == 0x600014104ULL)) {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        bridgeCounterControls_[(paddr - 0x600014100ULL) / 4] = static_cast<uint32_t>(value);
         return;
     }
 
@@ -5901,7 +5916,7 @@ std::string D10ApMachine::readGuestCString(uint64_t va, const Arm64VcpuState& cp
     return out;
 }
 
-// With serial=0 the guest writes its boot diagnostics only to the display.
+// The video console can receive boot writes independently of the serial port.
 // Observe the 15G77 write_nocancel requests before normal exception dispatch.
 // Only emit known markers; never log arbitrary buffers or feed the watchdog.
 void D10ApMachine::observeBootWrite(const Arm64VcpuState& cpu) {
