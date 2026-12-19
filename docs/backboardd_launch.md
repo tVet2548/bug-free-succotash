@@ -30,7 +30,19 @@ In the rebuilt repeat fixture at 11:48:04.885, PID 59 (root 0x80e4bb540, matchin
 
 The rejected condition is the service status inside a delivered reply. This branch does not check an on-disk UUID or ACL. No path item was consumed before rejection.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:38537998fa8d6d8caa11e3574084d353d9c65a9768705f54365bbd559d045794 -->
+
+## Resource checks
+
+In containermanagerd the strings at +0x3e994 and +0x3e9a7 distinguish Shared/SystemGroup from Data/System. The selector reference +0x5e5a8 points to +0x51ee1, createOrLookupContainerForUser:identifier:createIfNecessary:containerClass:transient:useLocking:withError:. At +0x18c44 the handler sets createIfNecessary to 1; +0x18c5c calls it. A nil result at +0x18c68 leads to clearing the result flag at +0x18ca8. This is a candidate producer of failure, not proof that this precise call failed for backboardd.
+
+The fresh IPSW has no static containers tree. On the repeat, root 0x80e4bb080 got success from lstat64 of /private/var/containers/Data/System at 11:47:31.278. It got ENOENT on /private/var/mobile and on /private/var/root/Library/MobileContainerManager/containers.sqlite3 (11:47:50.576 and .635). The latter could be an initial creation probe. No backboardd-specific directory lookup was recorded by the selected syscall probes. The old sandbox volume was unavailable. The reconstructed HFS+ catalog after boot 1 showed only the seed entries, unlike the live lookup on boot 2. A catalog listing alone cannot establish the live namespace or ACLs.
+
 ## Exec policy attribution on 15G77
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
