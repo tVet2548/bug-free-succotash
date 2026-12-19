@@ -78,7 +78,17 @@
 
 <!-- coderabbit-ai-generated-section:v1:0a82a83097f75980c437b9ecd7f3686a06f4b957f58db0e3e164b5279e77bdd5 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:6e19d0369366092d244230b2b625a735218b037f10dee15d965221c94e50841b -->
+
+## Backboardd exec rejection (04a9aaf, 82f9aa3)
+
+Container Manager receives 0x13392fd4, sends 0x13393038 and the caller returns success. XNU subsequently kills backboardd during exec (reason namespace 9, code 8) before main. The repeat captured the same reason three times. No swap or new frame in 45 samples across two boots; system bag SHA-256 unchanged. See [launch evidence](docs/backboardd_launch.md). Next: identify the original policy error and check the guest image and metadata against the stock fixture. No runtime patch is justified yet.
+
 ## Backboardd launch and display call ownership (9350ea1)
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 [Named launch and stack evidence](docs/backboardd_launch.md): xpcproxy requests backboardd, then waits before exec for the Sandbox Container Manager RPC (host port 25, message 0x13392fd4). Attempts repeat; exit reason unverified. Container Manager passed the SKS state query. Trace message delivery and the demultiplexer at 0x100018374 next. No behavior patch justified.
 
