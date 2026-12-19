@@ -1,5 +1,9 @@
 <!-- coderabbit-ai-generated:v1 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:f64027b07d47a330c8ccfc01be4a1e6860d362f9f43b3798f7e758793d3a5c25 -->
+
 # 15G77 logd: tracing the reported SIGTRAP
 
 The earlier pre-migration guest UART reported launchd terminating com.apple.logd with Trace/BPT trap 5, without an address. That line alone cannot locate a fault. The former /tmp data volume and logs were not present in this sandbox. The comparison uses a newly provisioned dd41c95 legacy layout, migrated offline with tools/migrate_data_dirs.py under the state directory lock. It is not the former key identity.
@@ -11,3 +15,7 @@ In a temporary native build at 43508f8, the existing IOSVM_TRACE_MKB_INIT instru
 The extended run matched SpringBoard main at 08:03:02.274, 268 seconds after 07:58:34.124. The prologues alone are not unique. Comparing all positions with matching low 14 address bits across 349 extracted ARM64 Mach-O files (including usr/libexec and System/Library/CoreServices) yielded only the two expected matches at their exact entry offsets. This is strong evidence of process launch, not proof of UI readiness or uniqueness across every mapped image.
 
 Through SpringBoard entry there was no logd BRK report or launchd signal 5 notice. No crash PC to symbolicate. The guest reported ENOENT binding the system logger socket, but this does not prove logd's former trap cause. Do not infer that a directory change fixed it or that logd remained alive.
+
+The entry filter also required PC in [0x100000000, 0x110000000). The 15G77 dyld cache has one matching SpringBoard prologue at the same page offset, but its lowest mapping starts at 0x180000000, outside the filter. The extended trace showed no logd trap through shutdown. After process entry the kernel trace recorded an unsupported KeyStore request at 08:05:10.672, endpoint 0x12, sequence 7, selector 0x2a, 1128 bytes. Caller and UI impact are unknown. Trace this request and verify framebuffer presentation before claiming a usable home screen.
+
+<!-- /coderabbit-ai-generated:v1 -->
