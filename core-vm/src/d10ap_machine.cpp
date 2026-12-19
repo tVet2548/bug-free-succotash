@@ -1,4 +1,3 @@
-#include "hfs_data_seed.h"
 #include "d10ap_machine.h"
 #include "d10ap_sep_keystore.h"
 #include "virtual_sep_key.h"
@@ -682,6 +681,11 @@ bool D10ApMachine::start(const VmBootConfig& cfg) {
         aesIrq_ = loadedKernel_.aesIrq;
     }
     initSepKey(true);
+    if (!openDataVolume(true)) {
+        stop();
+        lastError_ = "Cannot initialize private restore volume";
+        return false;
+    }
     initAesUid();
     initHardwareFromDt();
 
@@ -785,6 +789,9 @@ void D10ApMachine::stop() {
     }
     {
         std::lock_guard<std::mutex> ioLock(ioMutex_);
+        if (!dataVolume_.close())
+            DualLogger::instance().log(LogStream::UartKernel, "[DATA] fsync failed on close");
+        dataStart_ = 0;
         cowBlocks_.clear();
         apcieState_ = ApcieState{};
         dartDevices_.clear();
@@ -1289,6 +1296,11 @@ SnapshotResult D10ApMachine::loadSnapshot(const std::string& snapshotPath, const
     }
     openStorageBackingFiles();
     initSepKey(false);
+    if (!openDataVolume(false)) {
+        stop();
+        res.messageVi = "Cannot reopen private restore volume";
+        return res;
+    }
     initAesUid();
     initHardwareFromDt();
     paravirtStubs_.reset(cfg.dummyStubsEnabled, cfg.hostWifiSlirp);
@@ -1862,6 +1874,13 @@ bool D10ApMachine::resolveHostPathInSandbox(const std::string& relPath, std::str
     return true;
 }
 
+bool D10ApMachine::openDataVolume(bool allowCreate) {
+    if (!dataStart_) return true;
+    const auto dir = config_.sandboxRoot + "/sep-state";
+    if (allowCreate && ::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) return false;
+    return dataVolume_.open(dir, allowCreate, [](int) { return true; }, [](int) { return true; });
+}
+
 uint32_t D10ApMachine::openStorageBackingFiles() {
     uint32_t apfsRootPartition = 0U;
     if (rootfsFd_ >= 0) {
@@ -2251,12 +2270,7 @@ uint32_t D10ApMachine::build4kGptViewLocked() {
         std::memcpy(e, src[i].ent, 128U);   // type, unique GUID, attributes and name are preserved
         put(e + 32, cursor, 8); put(e + 40, cursor + lbas - 1U, 8);
         if (restoreData && i == 1) {
-            // Unmapped sectors read as zero; seed only allocated HFS+ metadata.
-            for (const auto& word : kHfsDataSeed) {
-                auto& block = cowBlocks_[cursor * 8 + word.offset / 512];
-                for (unsigned j = 0; j < 4; ++j)
-                    block[word.offset % 512 + j] = static_cast<uint8_t>(word.value >> (24 - j * 8));
-            }
+            dataStart_ = cursor * kS;
         } else {
             segs_.push_back({cursor * kS, src[i].fileOff, src[i].bytes});
             if (restoreData) {
@@ -2387,6 +2401,12 @@ bool D10ApMachine::diskReadBytes(uint64_t byteOffset, uint8_t* dst, size_t len) 
         const uint64_t blk = cur / 512ULL;
         const size_t blkOff = static_cast<size_t>(cur % 512ULL);
         const size_t chunk = std::min<size_t>(512U - blkOff, len - pos);
+        if (dataStart_ && cur >= dataStart_ && cur - dataStart_ < RestoreVolume::size) {
+            const size_t n = std::min<uint64_t>(len - pos, RestoreVolume::size - (cur - dataStart_));
+            if (!dataVolume_.read(cur - dataStart_, dst + pos, n)) return false;
+            pos += n;
+            continue;
+        }
         auto it = cowBlocks_.find(blk);
         if (it != cowBlocks_.end()) {
             std::memcpy(dst + pos, it->second.data() + blkOff, chunk);
@@ -2415,6 +2435,12 @@ bool D10ApMachine::diskWriteBytes(uint64_t byteOffset, const uint8_t* src, size_
         const uint64_t blk = cur / 512ULL;
         const size_t blkOff = static_cast<size_t>(cur % 512ULL);
         const size_t chunk = std::min<size_t>(512U - blkOff, len - pos);
+        if (dataStart_ && cur >= dataStart_ && cur - dataStart_ < RestoreVolume::size) {
+            const size_t n = std::min<uint64_t>(len - pos, RestoreVolume::size - (cur - dataStart_));
+            if (!dataVolume_.write(cur - dataStart_, src + pos, n)) return false;
+            pos += n;
+            continue;
+        }
         auto it = cowBlocks_.find(blk);
         if (it == cowBlocks_.end()) {
             std::array<uint8_t, 512> base{};
@@ -3590,6 +3616,7 @@ void D10ApMachine::processNvmeSubmissionQueueLocked(uint16_t qid, std::vector<ui
             const uint64_t totalLbas = diskBackingBytes() >> lbaShift_;
             switch (opcode) {
                 case 0x00U: // Flush
+                    if (!dataVolume_.sync()) sc = 0x0006U;
                     break;
                 case 0x01U: // Write
                 case 0x02U: { // Read
@@ -4925,6 +4952,11 @@ void D10ApMachine::writePhysicalAtPa(uint64_t paddr, uint64_t value, uint8_t siz
                     const int error = keyStoreRequestError(header.selector, input, header.inputBytes,
                         &systemBag_, sepKeyPresent_ ? &sepKey_ : nullptr,
                         guestRam_ + header.outputOffset, &bytes);
+                    if (bytes && header.selector == 2 && !dataVolume_.sync()) {
+                        sepRom_.replyKeyStoreError(-1);
+                        syncSepRxIrqLocked();
+                        return;
+                    }
                     if (bytes && sepRom_.replyKeyStoreData(bytes)) {
                         syncSepRxIrqLocked();
                         if (sepKeyStoreTraceCount_++ < 8)

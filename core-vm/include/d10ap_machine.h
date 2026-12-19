@@ -2,6 +2,7 @@
 
 #include "d10ap_sep_rom.h"
 #include "virtual_system_bag.h"
+#include "restore_volume.h"
 #ifdef IOSVM_TRACE_SEP_READS
 #include "sep_read_trace.h"
 #endif
@@ -550,6 +551,9 @@ private:
     std::atomic<uint32_t> fbStrideBytes_{kGuestFbWidth * 4U};
     std::vector<uint8_t> dirtyBlocks_;
     std::vector<uint8_t> virtualDiskCache_;
+    RestoreVolume dataVolume_;
+    uint64_t dataStart_ = 0;
+    bool openDataVolume(bool allowCreate);
     int rootfsFd_ = -1;
     uint64_t rootfsBytes_ = 0;
     uint32_t lbaShift_ = 9U;
