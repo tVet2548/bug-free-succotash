@@ -60,7 +60,19 @@
 
 <!-- coderabbit-ai-generated-section:v1:e05b472c3df278148f7f3676173e29f92d13249059a035cae76e5f13e14f77f8 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:519773cb5cd7c8ed943c4cf211754fed7aece5a3b6d9b1e2a60546005ab45017 -->
+
 # SEP progress
+
+## 15G77 system selection and device-state wait (a750da9, a9d3d2f)
+
+[Evidence and legacy conversion instructions](docs/sep_real_firmware.md): use tools/migrate_system_bag.cpp on old 144-byte state before startup, retaining the original. Cold keybagd now loads the BAG1-protected bag, selects system handle 0 and releases handle 1. The guest writes +0x111 itself. No Skey provisioning; method 34 is stash load.
+
+Two 480-second tests passed MKB_INIT with identical bag SHA-256. Container Manager passed the readiness branch and issued unsupported SKS 0x19 (96 bytes, sequence 8); no return observed at 0x695bb38. DataMigration entered method 34 but did not reach the Skey read completion. Trace device-state reply semantics next. No backboardd entry signature. SpringBoard entry candidates on both runs. 12/31 and 14/31 framebuffer samples changed; horizontal bands, no verified UI. Trace the active framebuffer writer and surface ownership before interpreting this as a swap.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## 15G77 D-key and backboardd launch (561cefa, 1982ba7)
 
