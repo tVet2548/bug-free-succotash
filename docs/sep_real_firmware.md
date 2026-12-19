@@ -19,6 +19,33 @@ Offsets below are relative to the named file or payload.
 
 pyimg4 0.8.9 reports an encrypted `sepi` payload at IM4P offset 0x19 (2,801,664 bytes). AES-256-CBC with the supplied SEP pair produced ARM vectors at payload +0 (0xea00000a branches to +0x30, followed by self branches), “Built by legion2” at +0x408 and SEPOS at +0x8d158. All subsequent offsets refer to the decrypted payload.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:713e025ed59b835497712d176aee51b3bed3e755c228aaceea0d8bfad4ec93b4 -->
+
 Nine 32-bit Mach-O headers (ce fa ed fe, CPU type 12) have consistent load command totals: 0x1000, 0x8e000, 0xb3000, 0xdb000, 0xf3000, 0xfc000, 0x153000, 0x17b000 and 0x288000.
+
+## Phase 3: AppleKeyStore service
+
+The application descriptor at 0x8d228 points to 0xfc000, VM base 0x8000, name `sks` at 0x8d248. At 0x14f166 the source path identifies AppleKeyStore-565.70.8/sks.c:330. The SKS Thumb code offsets below equal VA + 0xf4000, with the Thumb bit cleared.
+
+The table at 0x151038 has 0x24-byte entries. These are SKS selectors, **not** a mailbox endpoint array. The [AP trace](sep_0x12.md) associates this protocol with 0x12; the static SEP transport registration remains unresolved. The SKS name words at 0xea244 and 0xea250 alone do not prove the endpoint number.
+
+| Selector | Entry | Struct bytes | Codec | Wrapper | Service target |
+|---|---|---|---|---|---|
+| 1 (AP create) | 0x15105c | 104 | 0xfe636 | 0xfe7f8 | 0x110100 |
+| 3 (load unconfirmed) | 0x1510a4 | 96 | 0xfeaac | 0xfec42 | 0x11052e |
+| 4 (AP state) | 0x1510c8 | 112 | 0xfecca | 0xfeea6 | 0x10f7da |
+
+### Wire fields
+
+Little endian. The context reader (0x120344–0x1203c6) consumes u32 N then N bytes padded to four, rejecting rounding overflow and truncation. It copies at most 72. R = 4 + roundUp4(N). The writer reserves 76 (0x1202c0) and emits N=72 (0x12032c). This resolves the size question in [the AP notes](sep_reply_semantics.md).
+
+- At R: u32 result, zero for the normal request/success paths. Selectors 1 and 4 then encode u64, u32, u32, u32 byte count and padded bytes (0xfe71e/734/74a/766 and 0xfedb2/dc8/dde/dfa). Minimum size R+24. Selector 3 has u64 then counted padded bytes (0xfeb94, 0xfebb0), minimum R+16.
+- Successful 1 and 3 replies: u32 at R+4 (0xfe77a, 0xfebc4), total 84. Successful 4: u32 at R+4 and u64 at R+8 (0xfee0e, 0xfee24), total 92. These are logical fields before any context transformation. At 0xfee62 the decoder checks exact consumption.
+- Wrappers reject a nonzero result with −13 (0xfe808, 0xfec52, 0xfeeb6). With no external argument, state rejects a zero u64 with −11 (0xfeec4–0xfeecc, 0xfef04). Calls at 0xfe822, 0xfec6c and 0xfeed0 propagate failures from 0x120ae0. These are internal returns; mapping them to mailbox byte 3 is unproven.
+- The state codec calls context processing at 0xfed32 and 0xfee44. Encoding updates context +0x14/+0x18 (0x1203f4–0x1203fe); bit 0 at +0x1c selects different processing paths (0x12044c–0x120476). Context processing is distinct from persistent key wrapping. No verified wrapping sequence, missing-bag result or authenticated state transition has been established.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
