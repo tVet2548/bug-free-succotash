@@ -110,7 +110,26 @@
 
 <!-- coderabbit-ai-generated-section:v1:49099680bafb8305de8944d4a3c247baee32a00cce848c9871ea4fa36b57ef36 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:13ef3b75c6bff27a001e42da3366ba670a0a70cd091805db09df8e710a56e241 -->
+
+## Protected Data format experiment
+
+With the VM stopped, build the offline formatter from the repository root:
+
+```bash
+g++ -std=c++17 -DIOSVM_SEP_OPENSSL -Icore-vm/include tools/format_protected_data.cpp -lcrypto -o /tmp/format_protected_data
+/tmp/format_protected_data /path/to/copied-guest/sep-state /path/to/new-state
+```
+
+Use a copy of the guest and an existing, provisioned SEP state with both readiness markers. The destination must not exist. The formatter authenticates the old system bag, creates a fresh 1 GiB HFS+ seed with bit 30 on both headers, and copies the same bag, key and effaceable locker. The standard installer creates the home directories. Container Manager is expected to recreate its SQLite database on boot; the formatter does not copy user data. Use the new state as `sep-state` only in the copied guest after successful exit. Keep that guest's other identity inputs, including any `s8000_uid.bin`, in place.
+
+Host validation on a disposable fixture: both headers changed from 0x80002100 to 0xc0002100; the 271-byte system bag, virtual device key and locker were byte-identical. Two independent host opens authenticated the bag; the native system-bag test passed. No prepared 15G77 guest or original private SEP state was available in this sandbox. Both 480-second boot checks, directory class assignment, database recreation and any subsequent file-key request remain unverified. SKS and AES_SEP were not changed.
+
 ## SKGS hardware boundary (881bd17)
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 [15G77 receiver and driver evidence](docs/sep_real_firmware.md#skgs-export-policy-and-hardware-boundary-15g77): 0x4e22 reaches 0xea2c4. For 32 bytes and zero flags, policy 0x1b020 selects AES_SEP operation 5. The 64-byte response contains a policy header, hardware policy CMAC and 32 hardware output bytes. Isolated execution verified policy packing and output layout with synthetic registers.
 
