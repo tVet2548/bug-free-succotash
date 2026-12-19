@@ -379,7 +379,25 @@ Re-extracted SKS payload SHA-256 e19696475743a35cd7e4046b0f3a86ad02762c4377e7dc2
 
 Codec branches: 0x100af8–bf0 and 0xffae8–b9a. Guest kernel low addresses: 0x6954638 saves the requested class, passed at 0x695470c via 0x6955c90/0x6955d20 to the second u32 at 0x695e634. The 12-byte input at 0x6955d14 gives 116 bytes total. The class comes from HFS, not a fixed constant. See 0x695e6d0/0x695dfdc for dispatch. The adjacent [Apple HFS source](https://github.com/apple-oss-distributions/hfs/blob/hfs-407.30.1/core/hfs_cprotect.c#L998) generates missing persistent keys during vnode operations and also on class assignment (703); cp_generate_keys calls cp_new then cp_setxattr (2255, 2275). Guest HFS owns the EA.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:33b361f58dc373358f99b70466d3020b29b91600d751c76466b131104ad958b5 -->
+
 Creation can reach 0x11181e → 0x1119de → 0x111a86 → 0x10dff8 → 0x10e27a/0x10e2d0 → 0x11d38e. Unwrap reaches 0x112142 → 0x111ee6 → 0x111f5c → 0x10e338 → 0x10e404/0x10e4c8 → 0x11d7c4. These share the bag's RFC 3394 routines on those branches. Alternate calls at 0x10e1f4/0x10e22c and 0x10e518/0x10e552 preclude assuming a single universal format. No live protected-volume capture establishes the selected variant or all output meanings.
+
+### Class records and the filesystem key export dependency
+
+The SKS table at decrypted payload 0x144730 (VA 0x50730, stride 16) has a zero row then IDs 1–14. 0x10ed30–3c bounds the class index; 0xfd7de masks the low five bits. 0xfd7f4 groups 6–14 separately. These are not fourteen interchangeable HFS classes. The final table word is one only for ID 2. The class-4 lookup has a separate global path at 0x11099c–ae and 0x1109d8–a04, consistent with the D locker. No complete mapping of keychain names to IDs was verified.
+
+For the type-zero restore case (MobileKeyBag +0x698c above), 0xfd80a compares the low nibble. The create loop starts at 1 (0x110258), skips 4 for this type (0x110286–ac), skips 13/14 (0x110290–9a), and tests table mask 0x100 at 0x11032a–348, excluding 12 for the null passcode. Candidates 1–3 and 5–11 reach class creation 0x110356 and list insertion 0x11035e–66 during provisioning. This does not establish that every candidate is available in every lock state. The lookup checks ID, generation, flags and owner before copying the 68-byte record at 0x110a4c–b10.
+
+Class wrapping: type zero takes 0x10eda4–e4, yielding flags 1 for 8/11 and 3 otherwise. 0x10c8be–906 distinguishes an alternate 32-byte seed plus derived material (type 1) from a symmetric 32-byte key (type 0). The caller passes a 32-byte wrapping input at 0x11034c–356. 0x10c994–9da selects the seed or symmetric bytes. At 0x10ca6e–84 bit 0 requests the 0x11e7ac transform; bit 1 additionally requests RFC 3394 at 0x10ca94–b2 with IV 0x144a98. Thus plain wrapping under the VSB1 secret alone is not demonstrated, even without a passcode.
+
+For ordinary type-0 file keys the AP new-key path sets flags 0 or 2 at 0x6955cd8–ce8. Neither sets bit 2 (alternate block path 0x10e10a → 0x10e1fa) or bit 3 (derived input at 0x10e12c). The direct branch uses the selected record +8 and length 32 at 0x10e14a → 0x10e2ca–d0. The inverse branch uses +8 at 0x10e45c → 0x10e404. Record type 1 instead takes 0x10e0bc–c8 and 0x10e3ba–bc. Do not assume the direct path for class B.
+
+**New internal operation.** After wrapping or unwrapping, classes outside 6–14 require another service (0x111858–7a and 0x111f8a–b0). Both pass 32 bytes and a 64-byte output capacity to 0x11e67e; success sets an output flag to 2. 0x11e12c–140 resolves service tag 0x736b6773 into VA 0x5ed64. 0x11e608–620 sends a 72-byte buffer via 0x142a9a with r1=0x65, r2=0x4e22 and r3=6. The reply length is checked and returned at 0x11e626–640. Create branches to −1 at 0x1119d6 on failure. This is an internal SEPOS message, not a new endpoint 0x12 selector seen on UART. The VM has no verified equivalent for this export. Returning plaintext or assuming a fixed 64-byte result would guess the service contract. No protected boot was attempted.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
