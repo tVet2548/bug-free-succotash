@@ -262,7 +262,15 @@ Format evidence in the D10 kernel:
 - 0x657be40–bf00 checksums +0..15, +32..59 and +64 through the end. Callback 0x657e950 → 0x657f5c4 → pointer 0x6ef6518 resolves to XNU _crc32 at 0x72024e8. For that empty record the CRC is 0x9aeaabc4.
 - 0x657d728–7b0 fills a per-copy 16-byte mask at +16, XORs the first 16 bytes with it and copies the remainder at +32; 0x657b9ec–ba34 reverses the encoding. Guest validation at 0x657ba50–bb34 checks magic, generation, versions and CRC.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:18cd4b73183e1dab4510d7f51e74729593bea73413716dcfeb07501917996d0d -->
+
 After the write the kernel reads the locker at 0x6957d90, then calls 0x695e250 at 0x6957dc0 (selector 12 at 0x695e2a0). SEPOS slot 0x1511e8 points to codec 0x1000ba and wrapper 0x10023a. The input adds a counted wrap to the caller (0x1001a0–bc), with result only in the response. The wrapper branches to 0x110722 at 0x10027c. A live key returns success at 0x110736–38/0x11077e. Cold load invokes unwrap (0x110774), marks valid only after success and returns −1 on failure (0x110784).
+
+The OpenSSL host now creates the formatted sector once under the Data volume's lock, in sep-state/effaceable-v1.bin. Writes replace the whole sector atomically, syncing file and directory before completion. The ready marker prevents silent recreation if that file disappears. Keep the sector, virtual SEP identity, and Data together. Existing sectors are passed through to guest validation. The model provides file persistence, not physical NAND erasure guarantees.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 

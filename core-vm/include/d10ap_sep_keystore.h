@@ -28,6 +28,7 @@ inline KeyStoreLayout checkKeyStoreLayout(uint8_t selector, const uint8_t* data,
             fieldsBeforeLength = 8;
             break;
         case 2: // save: fixed-width handle instead of a counted blob
+        case 0x0c: // load D-key: result, caller, counted wrap
         case 0x2a: // set_env (0x6967e00): result, u64, counted environment
         case 3: // 0x69627dc
             fieldsBeforeLength = 12; // result, u64
@@ -101,6 +102,12 @@ inline int keyStoreRequestError(uint8_t selector, const uint8_t* data, size_t si
         response[80] = wrapped.size();
         std::memcpy(response+84, wrapped.data(), wrapped.size());
         bytes = 84 + wrapped.size();
+    } else if (selector == 0x0c) {
+        VirtualSystemBag::WrappedDKey wrapped{};
+        if (handle != wrapped.size()) return -1;
+        std::memcpy(wrapped.data(), data+92, wrapped.size());
+        if (!bag->loadDKey(*key, wrapped)) return -1;
+        bytes = 80;
     } else if (selector == 0x2a) {
         // SKS stores a runtime setting. This operation does not open,
         // provision, wrap, or change the persisted system bag.

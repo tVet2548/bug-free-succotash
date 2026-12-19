@@ -1894,9 +1894,10 @@ bool D10ApMachine::openDataVolume(bool allowCreate) {
     }, [&](int fd) {
         return bag_volume::reload(fd, systemBag_, sepKey_);
     });
-    if (ready) DualLogger::instance().log(LogStream::UartKernel, created ?
+    if (!ready || !dataVolume_.loadLocker(auxNs_[6], allowCreate)) return false;
+    DualLogger::instance().log(LogStream::UartKernel, created ?
         "[DATA] Provisioned and verified system bag" : "[DATA] Loaded existing system bag");
-    return ready;
+    return true;
 #else
     return dataVolume_.open(dir, allowCreate, [](int) { return true; }, [](int) { return true; });
 #endif
@@ -3649,12 +3650,19 @@ void D10ApMachine::processNvmeSubmissionQueueLocked(uint16_t qid, std::vector<ui
                     const uint64_t slba = static_cast<uint64_t>(cdw10) | (static_cast<uint64_t>(cdw11) << 32);
                     const uint32_t nlb = (cdw12 & 0xFFFFU) + 1U;
                     const uint64_t xferBytes = static_cast<uint64_t>(nlb) * lbaBytes;
-                    if (nlb == 0U || slba + nlb > nsLbas || xferBytes > (8ULL * 1024ULL * 1024ULL)) {
+                    if (nlb == 0U || slba >= nsLbas || nlb > nsLbas - slba || xferBytes > (8ULL * 1024ULL * 1024ULL)) {
                         sc = 0x0080U; // LBA Out of Range
                         break;
                     }
                     if (nsid != 1U) {
                         auto& store = auxNs_[nsid];
+#ifdef IOSVM_SEP_OPENSSL
+                        if (nsid == 6 && dataStart_ &&
+                            (store.size() != RestoreVolume::lockerSize || xferBytes != store.size() || slba)) {
+                            sc = 0x0004U;
+                            break;
+                        }
+#endif
                         if (store.empty()) store.assign(static_cast<size_t>(nsLbas * lbaBytes), 0U);
                         if (nsid == 5U && store.size() >= 8192U && store[0] == 0U) {
                             // NVRAM namespace (type 5): IODTNVRAM parses this image; blank NAND has no partition.
@@ -3668,6 +3676,12 @@ void D10ApMachine::processNvmeSubmissionQueueLocked(uint16_t qid, std::vector<ui
                         } else if (!transferNvmePrpDataLocked(prp1, prp2, aux.data(), aux.size(), false)) {
                             sc = 0x0004U;
                         } else {
+#ifdef IOSVM_SEP_OPENSSL
+                            if (nsid == 6 && dataStart_ && !dataVolume_.saveLocker(aux.data(), aux.size())) {
+                                sc = 0x0006U;
+                                break;
+                            }
+#endif
                             std::memcpy(store.data() + slba * lbaBytes, aux.data(), aux.size());
                         }
                         break;

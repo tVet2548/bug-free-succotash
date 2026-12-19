@@ -59,6 +59,17 @@ int main() {
     std::memcpy(first.data(), reply+84, first.size());
     assert(call(0x0b, 88) == 0 && length == 124);
     assert(std::memcmp(first.data(), reply+84, first.size()) != 0);
+    assert(loaded.loadDKey(key, first));
+    loaded.reset();
+    key[0] ^= 1;
+    assert(!loaded.loadDKey(key, first));
+    key[0] ^= 1;
+    first[7] ^= 1;
+    assert(!loaded.loadDKey(key, first));
+    packet[88] = 40;
+    packet[89] = 0;
+    std::memcpy(packet+92, reply+84, 40);
+    assert(call(0x0c,132) == 0 && length == 80);
     VirtualSystemBag::Blob original{};
     assert(bag.save(VirtualSystemBag::system, original) && original == blob);
     auto plist = bag.encode(blob);
@@ -74,8 +85,21 @@ int main() {
     };
     auto reload = [&](int fd) { return bag_volume::reload(fd, loaded, key); };
     assert(volume.open(path, true, init, reload));
+    std::vector<uint8_t> sector, reopened;
+    assert(volume.loadLocker(sector, true) && sector.size() == 4096);
+    for (size_t i=0; i<sector.size(); i+=1024) {
+        for (size_t k=0; k<4; ++k)
+            assert((sector[i+k] ^ sector[i+16+k]) == "ecaF"[k]);
+        assert(sector[i+56] == 1);
+    }
+    sector[120] = 5;
+    assert(!volume.saveLocker(sector.data(), sector.size()-1));
+    assert(volume.saveLocker(sector.data(), sector.size()));
     assert(volume.close());
     assert(volume.open(path, true, init, reload));
+    assert(volume.loadLocker(reopened, false) && reopened == sector);
+    std::filesystem::remove(std::filesystem::path(path) / "effaceable-v1.bin");
+    assert(!volume.loadLocker(reopened, true));
     VirtualSystemBag::Blob saved{};
     assert(loaded.save(VirtualSystemBag::system, saved) && saved == blob);
     // Simulate catalog growth: the bag has moved to the next linked leaf.

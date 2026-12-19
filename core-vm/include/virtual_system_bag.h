@@ -22,6 +22,7 @@ public:
     ~VirtualSystemBag() { OPENSSL_cleanse(dKey_.data(), dKey_.size()); }
     void reset() {
         OPENSSL_cleanse(dKey_.data(), dKey_.size());
+        dKeyLoaded_ = false;
         active_ = false; owner_ = 0; blob_ = {}; environmentMode_ = 0;
     }
 
@@ -29,21 +30,20 @@ public:
     // The wrapping key is VM-specific, separated from the bag encryption key.
     using WrappedDKey = std::array<uint8_t, 40>;
     bool createDKey(const VirtualSepKey& key, WrappedDKey& out) {
-        static constexpr unsigned char label[] = "iosvm/D-key/locker/v1";
-        VirtualSepKey kek{}, candidate{};
-        EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
-        if (!ctx) return false;
-        EVP_CIPHER_CTX_set_flags(ctx, EVP_CIPHER_CTX_FLAG_WRAP_ALLOW);
-        int n = 0, tail = 0;
+        VirtualSepKey candidate{};
         const bool ok = RAND_priv_bytes(candidate.data(), candidate.size()) == 1 &&
-            HMAC(EVP_sha256(), key.data(), key.size(), label, sizeof(label)-1, kek.data(), nullptr) &&
-            EVP_EncryptInit_ex(ctx, EVP_aes_256_wrap(), nullptr, kek.data(), nullptr) == 1 &&
-            EVP_EncryptUpdate(ctx, out.data(), &n, candidate.data(), candidate.size()) == 1 &&
-            n == int(out.size()) && EVP_EncryptFinal_ex(ctx, out.data()+n, &tail) == 1 && tail == 0;
-        EVP_CIPHER_CTX_free(ctx);
-        if (ok) dKey_ = candidate;
+            processDKey(key, true, candidate, out);
         OPENSSL_cleanse(candidate.data(), candidate.size());
-        OPENSSL_cleanse(kek.data(), kek.size());
+        return ok;
+    }
+
+    bool loadDKey(const VirtualSepKey& key, WrappedDKey& wrapped) {
+        // 0x110736: SKS reuses its live D-key after creation. A cold
+        // start must authenticate the stored wrap with the same VM key.
+        if (dKeyLoaded_) return true;
+        VirtualSepKey candidate{};
+        const bool ok = processDKey(key, false, candidate, wrapped);
+        OPENSSL_cleanse(candidate.data(), candidate.size());
         return ok;
     }
 
@@ -122,7 +122,34 @@ public:
 
 private:
     uint64_t owner_ = 0;
+    bool dKeyLoaded_ = false;
     VirtualSepKey dKey_{};
+
+    bool processDKey(const VirtualSepKey& key, bool create, VirtualSepKey& plain, WrappedDKey& wrapped) {
+        static constexpr unsigned char label[] = "iosvm/D-key/locker/v1";
+        VirtualSepKey kek{};
+        EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+        if (!ctx) return false;
+        EVP_CIPHER_CTX_set_flags(ctx, EVP_CIPHER_CTX_FLAG_WRAP_ALLOW);
+        auto* dst = create ? wrapped.data() : plain.data();
+        const auto* src = create ? plain.data() : wrapped.data();
+        int n = 0, tail = 0;
+        unsigned char finalBlock[EVP_MAX_BLOCK_LENGTH];
+        const bool ok = HMAC(EVP_sha256(), key.data(), key.size(), label, sizeof(label)-1,
+                             kek.data(), nullptr) &&
+            EVP_CipherInit_ex(ctx, EVP_aes_256_wrap(), nullptr, kek.data(), nullptr, create) == 1 &&
+            EVP_CipherUpdate(ctx, dst, &n, src, create ? plain.size() : wrapped.size()) == 1 &&
+            n == int(create ? wrapped.size() : plain.size()) &&
+            EVP_CipherFinal_ex(ctx, finalBlock, &tail) == 1 && tail == 0;
+        EVP_CIPHER_CTX_free(ctx);
+        if (ok) {
+            dKey_ = plain;
+            dKeyLoaded_ = true;
+        }
+        OPENSSL_cleanse(kek.data(), kek.size());
+        return ok;
+    }
+
     uint32_t environmentMode_ = 0;
     bool active_ = false;
     Blob blob_{};
