@@ -401,7 +401,28 @@ For ordinary type-0 file keys the AP new-key path sets flags 0 or 2 at 0x6955cd8
 
 **New internal operation.** After wrapping or unwrapping, classes outside 6–14 require another service (0x111858–7a and 0x111f8a–b0). Both pass 32 bytes and a 64-byte output capacity to 0x11e67e; success sets an output flag to 2. 0x11e12c–140 resolves service tag 0x736b6773 into VA 0x5ed64. 0x11e608–620 sends a 72-byte buffer via 0x142a9a with r1=0x65, r2=0x4e22 and r3=6. The reply length is checked and returned at 0x11e626–640. Create branches to −1 at 0x1119d6 on failure. This is an internal SEPOS message, not a new endpoint 0x12 selector seen on UART. The VM has no verified equivalent for this export. Returning plaintext or assuming a fixed 64-byte result would guess the service contract. No protected boot was attempted.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:93e512163cde3e831e39996a2a42c656b0cb36320a98f370a8967bbd1ce111da -->
+
 ### SKGS export: policy and hardware boundary (15G77)
+
+#### Can the persistent VM key reproduce this export?
+
+**No verified construction follows from the firmware and that key alone.** The 15G77 handler specifies a transaction with an engine. It does not compute the two cryptographic results in software. This conclusion concerns the class-D export needed on the [protected boot](../PROGRESS.md#protected-boot--class-d-request-before-container-manager); that boot reached the unsupported selector, not the physical engine.
+
+Static Thumb recheck on the payload identified below, following the 32-byte, zero-flags request through 0xea2fc and operation 5 at 0xba2e8:
+
+1. The driver checks status (+4, bit 1 at 0xba320–0xba32a), clears its result flag and checks object +0x8b8 bit 0 (0xba340–0xba34c). That bit is set at 0xba086–0xba08e. The policy flag at +0x874 is separately checked at 0xba350; diagnostic 0xc7916 concerns a missing policy. These checks do not supply key bytes.
+2. The eight input words go to the engine. The driver combines 0x200 and 6 at 0xba50e, issues command 0x206 and waits. Call 0xba54e saves **32 bytes read from the engine** before the policy authentication call at 0xba566. There is no software calculation here from which to identify the cipher mode, IV, or internal key selection.
+3. The authentication routine writes those eight saved words back (0xb9946–0xb998a), issues command 8 and waits. The loop at 0xb99b6–0xb9a20 copies four result words from +0x70…+0x7c into +0x40…+0x4c. The next loop (0xb9a22–0xb9a58) clears +0x50, +0x54 and +0x58. It writes policy 0x0001b020 to +0x5c, then issues 0x28 and waits (0xb9a5a–0xb9a86). The final 16 bytes read from +0x70…+0x7c become the tag.
+4. Thus the **last register input**, in increasing address order as little-endian words, is the intermediate 16 bytes, twelve zero bytes, then `20 b0 01 00`. The **reply** starts with `20 b0 01 00` and twelve zeros. Neither ordering establishes a standard CMAC message, padding rule or context. In particular, the firmware never establishes that the intermediate words are a plaintext message, chaining state or key.
+
+[Apple Platform Security: Secure Enclave AES Engine](https://support.apple.com/guide/security/the-secure-enclave-sec59b0b31ff/web) describes both software keys and UID/GID-derived hardware keys invisible to sepOS, with lockable diversification bits on A10. The KEY role requests below do not identify an OTP read or prove that any specific root feeds these commands. Three role numbers do not establish three independently provisioned secrets.
+
+A VM-only model with its own identity is conceivable, but a new random secret would leave the command semantics and consuming storage engine unspecified. Neither a mandatory additional fused secret nor sufficiency of the existing key is established. Hardware equivalence requires independent evidence for the engine commands, key selection and end-to-end consumption. Synthetic register results only test reply assembly.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 Offsets below are in the decrypted payload (SHA-256 `e19696475743a35cd7e4046b0f3a86ad02762c4377e7dc20489ffd95c0fb1f6f`). The 32-byte input is submitted to AES_SEP with a wrapping policy. The response includes both a hardware result and a policy CMAC. Neither the system-bag secret nor the virtual device key is established as a substitute for the hardware keys.
 
