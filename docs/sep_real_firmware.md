@@ -218,7 +218,19 @@ This is AppleSEPKeyStore's `set_env` operation (kernelcache file string `0x96c44
 
 The SEPOS descriptor is at payload `0x151620`, with codec `0x1047aa` and wrapper `0x10492a` (Thumb bits cleared). The AP codec at unslid `0xfffffff006967e00` agrees: caller transfer at `0x6967f28`, counted data at `0x6967f48`, both request-only. For the clear 1128-byte request, the counted 72-byte context ends at byte 76; result u32 is at 76, caller u64 at 80, count u32 at 88 and configuration at 92. The configuration is 0x40c bytes. SEPOS wrapper checks zero result and nonzero caller before context setup at `0x104952`. The service at `0x10ef08–0x10ef48` rejects missing data, wrong size or non-v1 with −10, stores the mode (configuration +4), and checks bit 1 at configuration +8 for a separate SARS notification (`0x11e55a`). This service sets volatile configuration without using a bag handle or doing a keybag lookup.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:a450859b53ca09eebb09f9495e2575653fbaf3dac8d2a620323cb79909e66d4e -->
+
 For the clear v1/no-session, mode 1, zero auxiliary fields subset, the VM stores the mode in the existing virtual backend and returns an 80-byte response: counted context, refreshed nonce and digest using the existing clear envelope, then zero result at 76. No caller or blob in the reply. The setting is reset with the VM's virtual service. Protected sessions, other modes and the optional SARS path are unmodeled. This operation does not change the persisted bag.
+
+### Live caller and reply (native 15G77 trace)
+
+The guest sent exactly 1128 bytes: context 72, clear/no session, count 1036, version 1, mode 1 and zero flags/tail. Current process from XNU `current_proc` at `0xfffffff007508a98` and `proc_selfname` at `0xfffffff00743dde8` yielded PID 97 and the 16-character prefix `com.apple.datami`. The IPSW contains the matching DataMigration.framework/XPCServices/com.apple.datamigrator.xpc/com.apple.datamigrator executable. SpringBoard's entry ran in a different address space.
+
+The AP LR chain (subtract `0xfffffff000000000`) was `0x69600dc → 0x6957b78 → 0x695559c → 0x69553d4 → 0x695a440 → 0x695cc74`. In particular `0x695a43c` calls the routine containing `init_d_key`'s environment setup and `0x6957b74` calls the selector wrapper. The VM queued success for 0x2a at offset +396 s. The guest immediately proceeded, logging that the D-key locker did not exist and that it was initializing the D-key, then sent 88-byte selector 0x0b (sequence 8). Its SEPOS table entry is at `0x1511c4`; wrapper `0x100034` branches to `0x110652`. The request remains unsupported; this trace does not establish its impact on UI readiness.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
