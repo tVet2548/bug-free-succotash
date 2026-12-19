@@ -29,14 +29,17 @@ inline bool install(int fd, const VirtualSystemBag::Plist& plist) {
     uint8_t leaf[node]{};
     if (pread(fd, leaf, node, catalog+node) != node || get(leaf+10,2) != 6 ||
         get(leaf+node-10,2) != 710 || get(leaf+node-14,2) != 800) return false;
-    // Insert folder 18 before the journal thread records (IDs 16,17).
-    // File 19 and its parent thread follow those records.
-    memmove(leaf+820, leaf+710, 90);
-    memset(leaf+710, 0, 110);
-    put(leaf+34, 3); // root valence
-    put(leaf+10, 10, 2);
+    // Preserve journal threads (CNIDs 16 and 17) while inserting root
+    // children in HFS+ sort order. Only initialize a pristine seed.
+    uint8_t journal[90];
+    memcpy(journal, leaf+710, sizeof(journal));
+    memset(leaf+710, 0, sizeof(journal));
+    constexpr unsigned records = 16;
+    put(leaf+34, 5); // two journal files, db, keybags, tmp
+    put(leaf+10, records, 2);
     auto offset = [&](size_t i, size_t value) { put(leaf+node-2*(i+1), value, 2); };
-    auto entry = [&](size_t pos, uint32_t parent, const char* text, uint32_t id, bool file) {
+    auto entry = [&](size_t pos, uint32_t parent, const char* text, uint32_t id, unsigned mode, unsigned children = 0) {
+        const bool file = (mode & 0170000) == 0100000;
         auto* k = leaf+pos;
         put(k+2, parent);
         size_t key = 6+name(k+6, text);
@@ -44,10 +47,10 @@ inline bool install(int fd, const VirtualSystemBag::Plist& plist) {
         auto* r = k+key;
         put(r, file ? 2 : 1, 2);
         if (file) put(r+2, 2, 2);
-        else put(r+4, 1);
+        else put(r+4, children);
         put(r+8, id);
         memcpy(r+12, leaf+42, 8);
-        put(r+42, file ? 0100600 : 0040700, 2);
+        put(r+42, mode, 2);
         if (file) {
             put(r+44, 1);
             put(r+92, plist.size());
@@ -55,6 +58,7 @@ inline bool install(int fd, const VirtualSystemBag::Plist& plist) {
             put(r+104, block);
             put(r+108, 1);
         }
+        return pos + key + (file ? 248 : 88);
     };
     auto thread = [&](size_t pos, uint32_t id, uint32_t parent, const char* text, bool file) {
         auto* k = leaf+pos;
@@ -64,26 +68,39 @@ inline bool install(int fd, const VirtualSystemBag::Plist& plist) {
         put(k+12, parent);
         return pos+16+name(k+16, text);
     };
-    entry(710, 2, "keybags", 18, false);
-    offset(5, 820);
-    offset(6, 854);
-    offset(7, 910);
-    size_t pos = thread(910, 18, 2, "keybags", false);
-    offset(8, pos);
-    entry(pos, 18, "systembag.kb", 19, true);
-    pos += 8+2*strlen("systembag.kb")+248;
+    size_t pos = entry(710, 2, "db", 20, 0040755, 1);
+    offset(5, pos);
+    pos = entry(pos, 2, "keybags", 18, 0040700, 1);
+    offset(6, pos);
+    pos = entry(pos, 2, "tmp", 21, 0041777);
+    offset(7, pos);
+    memcpy(leaf+pos, journal, sizeof(journal));
+    offset(8, pos+34);
+    pos += sizeof(journal);
     offset(9, pos);
-    offset(10, thread(pos, 19, 18, "systembag.kb", true));
+    pos = thread(pos, 18, 2, "keybags", false);
+    offset(10, pos);
+    pos = entry(pos, 18, "systembag.kb", 19, 0100600);
+    offset(11, pos);
+    pos = thread(pos, 19, 18, "systembag.kb", true);
+    offset(12, pos);
+    pos = thread(pos, 20, 2, "db", false);
+    offset(13, pos);
+    pos = entry(pos, 20, "timezone", 22, 0040755);
+    offset(14, pos);
+    pos = thread(pos, 21, 2, "tmp", false);
+    offset(15, pos);
+    offset(records, thread(pos, 22, 20, "timezone", false));
 
     for (off_t at : {off_t(1024), off_t(RestoreVolume::size-1024)}) {
         uint8_t h[512];
         if (pread(fd,h,sizeof(h),at) != sizeof(h) || get(h) != 0x482b0004 ||
             get(h+52) != block || get(h+64) != 18 || get(h+288) != 14346) return false;
         put(h+32,3);
-        put(h+36,1);
+        put(h+36,4);
         put(h+48,get(h+48)-1);
         put(h+52,block+1);
-        put(h+64,20);
+        put(h+64,23);
         if (pwrite(fd,h,sizeof(h),at) != sizeof(h)) return false;
     }
     uint8_t bit = 0;
@@ -91,7 +108,7 @@ inline bool install(int fd, const VirtualSystemBag::Plist& plist) {
     if (pread(fd,&bit,1,map) != 1 || bit != 0) return false;
     bit = 0x80 >> (block%8);
     uint8_t count[4];
-    put(count,10);
+    put(count,records);
     return pwrite(fd,&bit,1,map) == 1 && pwrite(fd,count,4,catalog+20) == 4 &&
            pwrite(fd,leaf,node,catalog+node) == node &&
            pwrite(fd,plist.data(),plist.size(),block*4096) == ssize_t(plist.size());

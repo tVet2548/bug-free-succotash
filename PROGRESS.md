@@ -40,7 +40,17 @@
 
 <!-- coderabbit-ai-generated-section:v1:2545d2ffb8dbd819ce817766753069272ab0d6df5f596ca31d80563efa9b5097 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:70eb82cd70356e161a46571e6b79ba2828d7e25e2516038725e3e6609bd9135b -->
+
 # SEP progress
+
+## Fresh Data seed: /tmp and timezone
+
+The 15G77 system volume lists private/var/tmp (root:wheel, 01777), private/var/db and private/var/db/timezone (root:wheel, 0755). Added these to the unmounted initial HFS+ catalog only. Existing disks need a guest filesystem migration, not seed rewriting. A clean 175 s run mounted Data, completed MKB_INIT and reached launchd definition loading. Disk inspection verified the new directories and modes. No new unmapped MMIO. AppleHDQGasGauge reports SWI acquisition failures (lockForClient:463, _acquireForClient:1861); no proof these block boot. This trace ended before confirming service recovery or a running SpringBoard. Next compare guest service exits and investigate logd's signal 5.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## D10 PMGR counters and guest-only UART
 
