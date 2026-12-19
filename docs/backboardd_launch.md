@@ -38,7 +38,21 @@ From 048-19711-075.dmg, APFS usr/libexec, after decmpfs expansion:
 
 Both contain slots 0, 2, 5 and 0x10000, one CodeDirectory v0x20400 with flags 2 (ad hoc), SHA-256 type 2, and an empty eight-byte CMS wrapper. Neither has task_for_pid-allow. Both name their own seatbelt profile. Only backboardd declares com.apple.security.system-container=true. Recomputed code slots and entitlement slot hashes match for both. This establishes internal consistency, not trust-cache membership or the reason for the denial.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:d1e52265633f5b58c873322f4d00d4babd9b12cb7b070f55b465dc14dea0809d -->
+
+## Storage comparison
+
+The executable is on disk0s1s1 (APFS, inode 173478), not the separate HFS+ Data partition. A fresh UDIF expansion from the IPSW and 7-Zip extraction supplied the reference. The type 4 decmpfs resource fork starts at APFS +0xd7de0000, image +0xe45e5000, guest disk +0xd7de8000. Its 279112 bytes occupy 69 4 KiB pages, crossing 64 KiB boundaries but below the 8 MiB command limit.
+
+During the boot, immediate post-DMA readback saw pages 0–15 and 62–68 only. The 90696 file bytes in these reads matched the reference. Comparing a sparse capture as a whole would give a false mismatch at byte 65537.
+
+A separate native replay built the 4 KiB GPT view over the read-only VM rootfs and read all 69 pages via D10ApMachine::diskReadBytes (512-byte pieces), transferNvmePrpDataLocked and nvmmuTranslateLocked using a test tag and noncontiguous RAM pages. Both directions matched. The full fork compared equal. The separately extracted 16-byte decmpfs metadata matched too. After expansion, cmp found zero differing bytes in 788032; both SHA-256 values were c37f59fb7e75b8b478715600babe68883ac06637dd30b7efe49728cbaacf9b38. This tests the full read path separately from live demand paging, not later guest memory contents.
+
 ## Container RPC and exit validation
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
