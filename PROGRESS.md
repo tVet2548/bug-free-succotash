@@ -44,7 +44,17 @@
 
 <!-- coderabbit-ai-generated-section:v1:70eb82cd70356e161a46571e6b79ba2828d7e25e2516038725e3e6609bd9135b -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:9c1767901a24a3e5fb8ed717db285db6b4fa2bca8628712d02f16181a6cf25c0 -->
+
 # SEP progress
+
+## 15G77 startup: evidence before hardware changes
+
+Neither [logd](docs/logd_crash.md) nor [SWI arbitration](docs/hdq_swi.md) is established as a launch blocker. Leave both implementations unchanged. For offline migration on Linux run `python3 tools/migrate_data_dirs.py /path/to/sep-state` only on a backed-up, stopped, clean legacy VM with the original ten-record catalog. The tool rejects other layouts; do not rerun provisioning on rejection. Existing volumes with additional files need a filesystem-aware migration.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Fresh Data seed: /tmp and timezone
 
