@@ -4,7 +4,21 @@
 
 <!-- coderabbit-ai-generated-section:v1:06d854b486202e63c61cf538b9d77b204fdf626b1b9a028079d5bdec5788e86b -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:0862ffa7e4992c4e7639d05bc6bf767bc16077571b5c08bdbe8b32024cba6ee7 -->
+
 # SEP progress
+
+## Phase 1: Record public SEP and keybag references
+
+- Done / Verified: Fetched source pages and paper; see docs/sep_research.md.
+- Blocked / UNVERIFIED: No public implementation found proving D10 keybag transitions. Wiki unavailable.
+- In progress / Next steps: Inspect guest codecs.
+- Latest commit entering phase: 87bd0381dd53d3fe188d10e586874ccdb6317aa9
+
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Step 0: Map D10AP SEP and checkpoint validated request decoder
 
