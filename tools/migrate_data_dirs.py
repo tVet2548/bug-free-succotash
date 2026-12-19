@@ -38,52 +38,76 @@ def migrate(disk):
         disk.seek(pos)
         require(disk.write(data) == len(data))
 
-    bag = read(BAG, 144)
-    require(bag.startswith(b"bplist00") and bag[41:45] == b"VSB1")
+    # Recognize only the two pristine catalog layouts preceding the home dirs.
+    leaf = bytearray(read(CAT + NODE, NODE))
+    count = int.from_bytes(leaf[10:12], "big")
+    require(count in (10, 16))
+    legacy = count == 10
+    expected = ([14, 118, 144, 416, 710, 820, 854, 910, 942, 1222, 1264] if legacy else
+                [14, 118, 144, 416, 710, 810, 920, 1022, 1056, 1112, 1144, 1424,
+                 1466, 1488, 1600, 1624, 1658])
+    require(read(CAT + 14, 10) == struct.pack(">HII", 1, 1, count))
+    require(leaf[:10] == bytes(8) + b"\xff\x01" and word(leaf, 34) == (3 if legacy else 5))
+    for i, offset in enumerate(expected, 1):
+        require(struct.unpack_from(">H", leaf, NODE - 2*i)[0] == offset)
+    records = [leaf[a:b] for a, b in zip(expected, expected[1:])]
+    keybags = records[4 if legacy else 5]
+    require(keybags[8:22] == "keybags".encode("utf-16be") and word(keybags, 30) == 18)
+    file = records[8 if legacy else 10]
+    require(file[8:32] == "systembag.kb".encode("utf-16be") and word(file, 136) == 25610)
+    length = struct.unpack_from(">Q", file, 120)[0]
+    require(length in (144, 271))
+    bag = read(BAG, length)
+    require(bag.startswith(b"bplist00") and
+            (bag[41:45] == b"VSB1" if length == 144 else bag[65:69] == b"BAG1"))
     for pos in (1024, SIZE - 1024):
         h = bytearray(read(pos, 512))
         require(word(h, 0) == 0x482b0004 and word(h, 4) & 0x100)
         require(word(h, 288) == 14346 and word(h, 40) == 4096)
-        require((word(h, 32), word(h, 36), word(h, 64)) == (3, 1, 20))
-        put(h, 36, 4)
-        put(h, 64, 23)
+        require((word(h, 32), word(h, 36), word(h, 64)) ==
+                ((3, 1, 20) if legacy else (3, 4, 23)))
+        put(h, 36, 7)
+        put(h, 64, 26)
         write(pos, h)
 
-    require(read(CAT + 14, 10) == struct.pack(">HII", 1, 1, 10))
-    leaf = bytearray(read(CAT + NODE, NODE))
-    offsets = list(reversed(struct.unpack_from(">11H", leaf, NODE - 22)))
-    require(offsets == [14, 118, 144, 416, 710, 820, 854, 910, 942, 1222, 1264])
-    require(leaf[:12] == bytes(8) + b"\xff\x01\x00\x0a" and word(leaf, 34) == 3)
-    require(leaf[718:732] == "keybags".encode("utf-16be") and word(leaf, 740) == 18)
-    require(leaf[950:974] == "systembag.kb".encode("utf-16be") and word(leaf, 1078) == 25610)
-    records = [leaf[a:b] for a, b in zip(offsets, offsets[1:])]
-
-    def folder(parent, name, cnid, mode, children):
+    def folder(parent, name, cnid, mode, children, owner=0):
         text = struct.pack(">H", len(name)) + name.encode("utf-16be")
-        body = leaf[732:820]
+        body = keybags[22:]
         put(body, 4, children)
         put(body, 8, cnid)
-        struct.pack_into(">II", body, 32, 0, 0)
+        struct.pack_into(">II", body, 32, owner, owner)
         struct.pack_into(">H", body, 42, 0o040000 | mode)
         entry = struct.pack(">HI", 4 + len(text), parent) + text + body
         thread = struct.pack(">HIHHHI", 6, cnid, 0, 3, 0, parent) + text
         return entry, thread
 
-    db, db_thread = folder(2, "db", 20, 0o755, 1)
-    tmp, tmp_thread = folder(2, "tmp", 21, 0o1777, 0)
-    zone, zone_thread = folder(20, "timezone", 22, 0o755, 0)
-    ordered = records[:4] + [db, records[4], tmp] + records[5:]
-    ordered.extend([db_thread, zone, tmp_thread, zone_thread])
+    if legacy:
+        db, db_thread = folder(2, "db", 20, 0o755, 1)
+        tmp, tmp_thread = folder(2, "tmp", 21, 0o1777, 0)
+        zone, zone_thread = folder(20, "timezone", 22, 0o755, 0)
+        records = records[:4] + [db, keybags, tmp] + records[5:]
+        records.extend([db_thread, zone, tmp_thread, zone_thread])
+    else:
+        for index, name, cnid in ((4, "db", 20), (6, "tmp", 21), (13, "timezone", 22)):
+            key = name.encode("utf-16be")
+            require(records[index][8:8+len(key)] == key and word(records[index], 16+len(key)) == cnid)
+
+    # Match the 15G77 /private/var layout copied during restore.
+    mobile, mobile_thread = folder(2, "mobile", 23, 0o711, 0, 501)
+    root, root_thread = folder(2, "root", 24, 0o750, 1)
+    library, library_thread = folder(24, "Library", 25, 0o700, 0)
+    ordered = records[:6] + [mobile, root] + records[6:]
+    ordered.extend([mobile_thread, root_thread, library, library_thread])
     end = 14
     for i, record in enumerate(ordered, 1):
         leaf[end:end + len(record)] = record
         end += len(record)
         struct.pack_into(">H", leaf, NODE - 2 * (i + 1), end)
-    put(leaf, 34, 5)
+    put(leaf, 34, 7)
     struct.pack_into(">H", leaf, 10, len(ordered))
     write(CAT + 20, struct.pack(">I", len(ordered)))
     write(CAT + NODE, leaf)
-    require(read(BAG, 144) == bag)
+    require(read(BAG, length) == bag)
     return hashlib.sha256(bag).hexdigest()
 
 

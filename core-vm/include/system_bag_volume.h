@@ -36,11 +36,11 @@ inline bool install(int fd, const std::array<uint8_t,N>& plist) {
     uint8_t journal[90];
     memcpy(journal, leaf+710, sizeof(journal));
     memset(leaf+710, 0, sizeof(journal));
-    constexpr unsigned records = 16;
-    put(leaf+34, 5); // two journal files, db, keybags, tmp
+    constexpr unsigned records = 22;
+    put(leaf+34, 7); // two journal files, db, keybags, mobile, root, tmp
     put(leaf+10, records, 2);
     auto offset = [&](size_t i, size_t value) { put(leaf+node-2*(i+1), value, 2); };
-    auto entry = [&](size_t pos, uint32_t parent, const char* text, uint32_t id, unsigned mode, unsigned children = 0) {
+    auto entry = [&](size_t pos, uint32_t parent, const char* text, uint32_t id, unsigned mode, unsigned children = 0, unsigned owner = 0) {
         const bool file = (mode & 0170000) == 0100000;
         auto* k = leaf+pos;
         put(k+2, parent);
@@ -52,6 +52,8 @@ inline bool install(int fd, const std::array<uint8_t,N>& plist) {
         else put(r+4, children);
         put(r+8, id);
         memcpy(r+12, leaf+42, 8);
+        put(r+32, owner);
+        put(r+36, owner);
         put(r+42, mode, 2);
         if (file) {
             put(r+44, 1);
@@ -70,39 +72,40 @@ inline bool install(int fd, const std::array<uint8_t,N>& plist) {
         put(k+12, parent);
         return pos+16+name(k+16, text);
     };
-    size_t pos = entry(710, 2, "db", 20, 0040755, 1);
-    offset(5, pos);
-    pos = entry(pos, 2, "keybags", 18, 0040700, 1);
-    offset(6, pos);
-    pos = entry(pos, 2, "tmp", 21, 0041777);
-    offset(7, pos);
+    // restored_external +0x1d650 copies /private/var. See docs/backboardd_launch.md.
+    size_t pos = 710;
+    unsigned index = 5;
+    auto append = [&](size_t end) { pos = end; offset(index++, pos); };
+    append(entry(pos, 2, "db", 20, 0040755, 1));
+    append(entry(pos, 2, "keybags", 18, 0040700, 1));
+    append(entry(pos, 2, "mobile", 23, 0040711, 0, 501));
+    append(entry(pos, 2, "root", 24, 0040750, 1));
+    append(entry(pos, 2, "tmp", 21, 0041777));
     memcpy(leaf+pos, journal, sizeof(journal));
-    offset(8, pos+34);
-    pos += sizeof(journal);
-    offset(9, pos);
-    pos = thread(pos, 18, 2, "keybags", false);
-    offset(10, pos);
-    pos = entry(pos, 18, "systembag.kb", 19, 0100600);
-    offset(11, pos);
-    pos = thread(pos, 19, 18, "systembag.kb", true);
-    offset(12, pos);
-    pos = thread(pos, 20, 2, "db", false);
-    offset(13, pos);
-    pos = entry(pos, 20, "timezone", 22, 0040755);
-    offset(14, pos);
-    pos = thread(pos, 21, 2, "tmp", false);
-    offset(15, pos);
-    offset(records, thread(pos, 22, 20, "timezone", false));
+    offset(index++, pos+34);
+    append(pos+sizeof(journal));
+    append(thread(pos, 18, 2, "keybags", false));
+    append(entry(pos, 18, "systembag.kb", 19, 0100600));
+    append(thread(pos, 19, 18, "systembag.kb", true));
+    append(thread(pos, 20, 2, "db", false));
+    append(entry(pos, 20, "timezone", 22, 0040755));
+    append(thread(pos, 21, 2, "tmp", false));
+    append(thread(pos, 22, 20, "timezone", false));
+    append(thread(pos, 23, 2, "mobile", false));
+    append(thread(pos, 24, 2, "root", false));
+    append(entry(pos, 24, "Library", 25, 0040700));
+    append(thread(pos, 25, 24, "Library", false));
+    if (index != records+1) return false;
 
     for (off_t at : {off_t(1024), off_t(RestoreVolume::size-1024)}) {
         uint8_t h[512];
         if (pread(fd,h,sizeof(h),at) != sizeof(h) || get(h) != 0x482b0004 ||
             get(h+52) != block || get(h+64) != 18 || get(h+288) != 14346) return false;
         put(h+32,3);
-        put(h+36,4);
+        put(h+36,7);
         put(h+48,get(h+48)-1);
         put(h+52,block+1);
-        put(h+64,23);
+        put(h+64,26);
         if (pwrite(fd,h,sizeof(h),at) != sizeof(h)) return false;
     }
     uint8_t bit = 0;
