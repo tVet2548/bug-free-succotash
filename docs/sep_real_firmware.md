@@ -1,6 +1,6 @@
 <!-- coderabbit-ai-generated:v1 -->
 
-<!-- coderabbit-ai-generated-section:v1:ee2c2ea4b10c3b9e27df4c876d5deceeee58942e356c7c2f29acaef2197377d9 -->
+<!-- coderabbit-ai-generated-section:v1:b26ff1ec318ba0f78460bd5b47bf336f68abc91b360730888a0e08dcaa6b0df2 -->
 
 # D10AP SEP firmware — iOS 11.4.1 (15G77)
 
@@ -81,5 +81,11 @@ No evidence of SpringBoard or completed storage initialization. The next check i
 1. Entry 0x1510c8 selects wrapper 0xfeea6. At 0xfeefc it calls 0x10f7da and at 0xfef00–0xfef02 returns directly. The state routine calls lookup at 0x10f818. Lookup loads the list head at 0x10efda, compares handle +0x118 and follows +0x144. Empty or exhausted, 0x10efea–0x10eff0 returns null.
 2. 0x10f81c–0x10f822 tests that pointer and branches directly to 0x10fc86, skipping even the query-mode test at 0x10f828. MVN #2 produces −3. 0x10fc8a saves it; 0x10fc98 clears a temporary; 0x10fc9c–0x10fc9e reloads it and jumps to the stack check. 0x10fc72 copies it to r0 and 0x10fc80 returns.
 3. 0x11f806–0x11f80e stores 0xfd in byte 3 and branches to 0x11f8c4, skipping encoding. Cleanup at 0xfef0c–0xfef3a clears/frees optional data. Neither creation at 0x110100 nor insertion at 0x11048a is on this miss path. This does not determine which handles were populated before dispatch. An empty registry and an empty disk are different conditions.
+
+## Follow-up phase 2: keybagd timing
+
+15G77 APFS /usr/libexec/keybagd, decompressed SHA-256 `52b9a04c1ff73292f8356b90669623bb368655bf8cf7ae16c2a62a36db10e9a6`. Offsets here are file offsets (add preferred base 0x100000000 before ASLR). The --init string reference is at 0x24980. After printing IN MKB_INIT at 0x24c6c–0x24c7c, main calls 0x2eb70 at 0x24ca0. It invokes IOConnectCallMethod with method 14 at 0x2ebcc–0x2ebe4 and returns its status, not the signed mailbox byte.
+
+There is no sleep or retry edge at 0x24ca4–0x24cb0. Only 0xe00002f0 falls through to load_devicebag; all other returns jump to early boot setup at 0x24e00. The load failure path calls 0x24490, which can reboot/exit at 0x24590/598. The separate sleep at 0x20014 uses one second **before** the query at 0x20068. Nanosleeps at 0x29930, 0x29d48 and 0x2a500 use {0, 5000000} at 0x47790 (5 ms). None establishes a long retry after this initial query. No evidence for a >120 s backoff; the stock runner also stops internally at 115 s. This does not bound kernel or IPC waits.
 
 <!-- /coderabbit-ai-generated:v1 -->
