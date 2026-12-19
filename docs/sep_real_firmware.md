@@ -242,7 +242,29 @@ SEPOS payload slot 0x1511c4 has object size 92, codec 0xffeb6, wrapper 0x100034.
 
 At 0x11066e–90 the service clears validity and fills 32 bytes via the random callback (0x10c216). At 0x110696 it calculates (32+15)&~7 = 40, allocates, then calls 0x10dff8 with callback VA 0x2a7ad at 0x1106be. The null-object, non-null callback path at 0x10e070, 0x10e0d0–108 and 0x10e2d0 reaches the wrap routine 0x11d38e described above. It publishes the buffer and length and marks the volatile key valid at 0x1106ca–dc; allocation/wrap failure yields −1 at 0x110700–08.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:d2bf633ee055b015f9f1d85ee2555dfb7261136e611ef8ddd309d2e04dce933d -->
+
 The VM uses OpenSSL AES key wrap and derives a VM-only wrapping key with HMAC-SHA256 from the persistent virtual SEP identity and a D-key-specific label. This models the opaque output, not Apple's hardware key source. The generated D-key lives in the backend until reset or replacement. No system bag rewrite, persistent locker emulation or corresponding unwrap is implied.
+
+### 15G77 effaceable locker dependency
+
+A 480 s native test with the 0x0b handler loaded the original bag after a guest catalog split. SpringBoard entered main at +261 s. At +360 s, PID 95 (com.apple.datami) reached 0x6957cf8 via 0x695e1c8. Selector 11 succeeded. XNU then panicked at AppleKeyStore.cpp:4475 ("Failed to write effaceable."). A normal host runner exit does not imply that the guest survived.
+
+The 0x6957d5c call goes via stub 0x696f9b8 and pointer 0x6f65f90 to 0x657e26c. Nonzero return at 0x6957d60 calls panic at 0x6957d6c. AppleEffaceableStorage checks its formatted flag at 0x657c85c–60, logs the diagnostic at kernelcache file 0x7bb91f and returns 8 at 0x657c930 if unset. The flag is only set after a successful scan (0x657b810–20).
+
+A second boot traced 0x657b698 → NSID 6 read, LBA 0, 4096 bytes → 0x657b69c return 0 → four 0x657b9a0 hits with unit size 0x400 → 0x657b810 → "unable to find content". The previous auxNs_ model zero-filled this sector on first access. The read itself succeeded.
+
+Format evidence in the D10 kernel:
+
+- 0x657c548–74 clears the payload (unit minus 64); 0x657c590 starts generation 1. At 0x657d684–b8 the driver clears the header, copies four little-endian words (0x46616365, 1, 1, 0) from kernelcache file 0x7baf70, stores generation at +56 and CRC at +60.
+- 0x657be40–bf00 checksums +0..15, +32..59 and +64 through the end. Callback 0x657e950 → 0x657f5c4 → pointer 0x6ef6518 resolves to XNU _crc32 at 0x72024e8. For that empty record the CRC is 0x9aeaabc4.
+- 0x657d728–7b0 fills a per-copy 16-byte mask at +16, XORs the first 16 bytes with it and copies the remainder at +32; 0x657b9ec–ba34 reverses the encoding. Guest validation at 0x657ba50–bb34 checks magic, generation, versions and CRC.
+
+After the write the kernel reads the locker at 0x6957d90, then calls 0x695e250 at 0x6957dc0 (selector 12 at 0x695e2a0). SEPOS slot 0x1511e8 points to codec 0x1000ba and wrapper 0x10023a. The input adds a counted wrap to the caller (0x1001a0–bc), with result only in the response. The wrapper branches to 0x110722 at 0x10027c. A live key returns success at 0x110736–38/0x11077e. Cold load invokes unwrap (0x110774), marks valid only after success and returns −1 on failure (0x110784).
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
