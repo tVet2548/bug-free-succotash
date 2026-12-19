@@ -6,7 +6,21 @@
 
 <!-- coderabbit-ai-generated-section:v1:5b226cae3e79e2656dd9f2d5fa394a22419138b32627f56a5c1b92f2f9faddf0 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:9ec1b06f1e88e9399cf6acd3777dbc590b601dffb0c521e8cbfd75260cada46a -->
+
+## Why the launch exits
+
+The repeat captured three /usr/libexec/backboardd attempts (59, 90, 99). All returned x0=0 from the container RPC. For PID 59, the reply send at 11:09:52.267 preceded the return at .272. At .318 XNU created a reason with namespace 9, code 8 and sent SIGKILL. The same reason pointer reached exit at .326 with status 9. This happened during exec, before main. It explains the retries without a missing reply or watchdog timeout.
+
+In the 15G77 kernelcache, 0x7433714 reads the word at x21+0x2d4. The zero branch at 0x7433718 skips reason creation. The observed branch sets arguments 9 and 8 at 0x743371c and 0x7433720, calls 0x74ba3f4 at 0x7433724, then calls 0x7447fdc at 0x743379c. Live return addresses 0x7433728 and 0x74337a0 match both calls. Exit was observed at 0x74349c8.
+
+Apple's nearby public XNU 4570.71.2 [exec source](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/bsd/kern/kern_exec.c#L5521-L5533) names the condition as nonzero ip_mac_return. Its [reason definitions](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/bsd/sys/reason.h#L230) identify OS_REASON_EXEC / EXEC_EXIT_REASON_SECURITY_POLICY. The addresses above come from guest 4570.70.24. The particular policy and rejected input remain unknown. No evidence supports changing Mach routing, adding an IOKit service or changing enforcement. Check the guest's policy diagnostics and image metadata for the original error next.
+
 ## Follow-up: successful RPC and pre-main SIGKILL
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 In the first follow-up boot the named backboardd launch was requested by xpcproxy PID 59 at +72.3 s. Sandbox called 0x6b0d08c at +75.8 s. A read-only snapshot of the kernel message at 0xffffffe026b4af38 confirmed ID 0x13392fd4 at header+0x1c. The first probe printed zero because it read +0x14, the user Mach header layout. Six messages were observed queued at the destination port while PID 64 transitioned to containermanager. Do not interpret the delay as a lost send.
 
