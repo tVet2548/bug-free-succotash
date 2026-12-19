@@ -18,7 +18,21 @@
 
 <!-- coderabbit-ai-generated-section:v1:f36f1ddc4cb297938465a99279fef1f1ba898580c6842946a830cafff709d6e6 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:f098e1601ad7b74b1b4ffa246b52455493334c909da5e1fb02fa9282b6b93c8f -->
+
+## Container reply status on 15G77
+
+The stock executable's entitlement com.apple.security.system-container is Boolean true. It contains neither a path nor a UUID. Its seatbelt profile is backboardd. Its CodeDirectory identifier and launchd label are com.apple.backboardd; the launch plist runs /usr/libexec/backboardd as mobile.
+
+In the rebuilt repeat fixture at 11:48:04.885, PID 59 (root 0x80e4bb540, matching the earlier named launch; attribution in this repeat relies on that match) returned 0 at 0x6b0b3f4. The first reply item had length 1 (0x6b0b580), type 0 (0x6b0b598), and a 32-bit value of 0 (0x6b0b604). Type 0 dispatches via 0x6b0ba5c to 0x6b0b5b4. The zero status branch at 0x6b0b604 reached the container_manager status log call at 0x6b0b948. Sandbox assigned internal result 8 at 0x6b0b950, observed at 0x6b0b414, then logged “failure in upcall to containermanagerd for a platform app” (file +0xaf620a) and returned 1 at 0x6b0b540. The SBERR trace's err=0 denotes the log variant without an extra error argument. It is not the callback result.
+
+The rejected condition is the service status inside a delivered reply. This branch does not check an on-disk UUID or ACL. No path item was consumed before rejection.
+
 ## Exec policy attribution on 15G77
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 The running kernel reports Darwin 17.7.0, xnu-4570.70.24~3/RELEASE_ARM64_T8010. The exact public source tag was unavailable. Addresses here come from that kernelcache (omit 0xfffffff000000000), with the nearby public source below used only for naming.
 
