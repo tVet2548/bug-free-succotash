@@ -32,7 +32,21 @@
 
 <!-- coderabbit-ai-generated-section:v1:80c569d0eead5396e782ce3eb3670462c3285177a5fa3d69470c7aece1a4787f -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:b4e73fe3c5bf79af51df1b5ec6016455775b5f8b3d605e8eb040e4caaff2273d -->
+
 # SEP progress
+
+## Reply phase 3: Verify read trace bounds and record 15G77 boot
+
+- Done / Verified: Trace-enabled regression and synthetic trace test passed. Exact UART in docs/boot_results.md.
+- Blocked / UNVERIFIED: MKB_INIT, selector 4 unsupported; no reply reads. No witnessed success or rejection.
+- In progress / Next steps: Obtain labeled state, create and load reference exchanges per docs/sep_reference.md.
+- Latest commit entering phase: 5614a750eeca6be6148633e6adaa3240ade2c0c2
+
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Reply phase 2: Record service evidence boundary
 

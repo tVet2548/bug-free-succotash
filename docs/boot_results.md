@@ -29,7 +29,35 @@ The runner disables networking and watchdog auto-abort, waits up to 115 seconds 
 
 Native d10ap_verify and virtual_sep_key_verify passed. Coverage includes snapshot round trip, private key creation/reuse and invalid files, all sequence values and malformed lengths. No SKS wrap round trip or snapshot-to-key binding was exercised.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:77c1b7e5f68626a9c1a1acbbf6fcedcac8c81677e9ba582212ef9f472e045116 -->
+
+## Trace-enabled follow-up
+
+Build as above with -DIOSVM_TRACE_SEP_READS added to flags. Native regression and standalone tests/sep_read_trace_verify.cpp passed (synthetic sequence, clipped reads, event cap, error and reset). Same 120s outer timeout, 115s observation, persisted virtual key. Exit 0, 3,647,455,232 instructions. The unsupported request arrived in the last second. No reply or SEP_READ event, no evidence of completion of MKB_INIT. No service state or wrap tests possible without the contract in [reference requirements](sep_reference.md).
+
+```text
+[06:02:16.611] [BOOT_WRITE] QUICKCHECK ONLY; FILESYSTEM CLEAN
+[06:02:18.448] [SEP_ROM] BOOT_TZ0: modeled D10 ROM handoff, sepOS not executing
+[06:02:18.770] [SEP_ROM] START: modeled control transport only; sepOS not executing
+[06:02:19.083] [SEP_ROM] L4 buffer PA=0x80e760000 bytes=131072
+[06:02:19.083] [SEP_CTRL] Virtual transfer service active; no sepOS execution
+[06:02:19.284] [SEP_CTRL] registered target=0x01 opcode=0x05
+[06:02:19.285] [SEP_CTRL] registered target=0x01 opcode=0x03
+[06:02:25.349] [BOOT_WRITE] QUICKCHECK ONLY; FILESYSTEM CLEAN
+[06:02:41.013] [BOOT_WRITE] IN MKB_INIT
+[06:02:41.432] [SEP_CTRL] registered target=0x12 opcode=0x04
+[06:02:41.435] [SEP_CTRL] Security mode query: virtual SEP, no hardware capabilities
+[06:02:41.436] [SEP_CTRL] registered target=0x12 opcode=0x02
+[06:02:41.583] [SEP_CTRL] registered target=0x12 opcode=0x05
+[06:02:41.584] [SEP_CTRL] registered target=0x12 opcode=0x03
+[06:02:41.585] [SEP_CTRL] unsupported KeyStore #1 endpoint=0x12 sequence=0x01 selector=0x04 inputBytes=100 layout=valid
+```
+
 ## Observed run
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 Guest UART (relative to start 05:51:29 UTC): lines 288 and 295 reported clean filesystem checks. Lines 289–294 recorded the modeled ROM and transfer control startup. Line 296 entered MKB_INIT. Lines 297–301 registered the EP18 buffers and queried security mode. At +108 seconds the final line, 302, was:
 
