@@ -44,7 +44,21 @@ Container Manager appends Library/MobileContainerManager (+0x1a0f8), and Library
 
 <!-- coderabbit-ai-generated-section:v1:4bf97b4e1d9c23d47ed44c8a2721b824ca15bab033fd849456b4c40f506e82c2 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:5552aa1c604f4b78d53434a581631d8e5885dec4eb89afe1b9e432c03a1831f1 -->
+
+## HFS protection gate on 15G77
+
+The same 1 GiB data-v1.hfs used for the staging trace has H+ version 4 headers at 0x400 and 0x3ffffc00. Big-endian attributes at header +4 are 0x80002000 and 0x80002100 respectively. Both lack bit 30, kHFSContentProtectionBit (kHFSContentProtectionMask = 0x40000000). This is the synthesized Data disk; the pristine APFS System image cannot establish the attributes of a restored Data disk.
+
+The kernelcache.raw SHA-256 is b2f3df0d485690f23e20bc1bd4e08723ae2c595763d485b886ff4a48e33ad60d. File offset 0xc0beb8 identifies hfs-407.50.6. Apple's matching [formatter](https://github.com/apple-oss-distributions/hfs/blob/hfs-407.50.6/newfs_hfs/makehfs.c#L693) sets the mask with [newfs_hfs -P](https://github.com/apple-oss-distributions/hfs/blob/hfs-407.50.6/newfs_hfs/newfs_hfs.8#L100-L102). That release omits core; see adjacent [definitions](https://github.com/apple-oss-distributions/hfs/blob/hfs-407.30.1/core/hfs_format.h#L602) and [mount logic](https://github.com/apple-oss-distributions/hfs/blob/hfs-407.30.1/core/hfs_vfsutils.c#L963-L1024).
+
+Actual guest addresses below omit 0xfffffff000000000. At 0x6d6c920–944, the driver tests mount flag 0x80 and volume bit 30. It enables MNT_CPROTECT automatically for a marked volume. Explicitly requesting protection without that bit returns EINVAL (22). At 0x6d6c978–9d0 the driver reads the root EA and on ENOATTR creates it (diagnostic file offset 0xc1b410). This initializes a marked volume; it does not convert an unmarked one. No supported in-place conversion found in the examined driver or tools. Plan a protected format and data migration unless a supported converter is identified.
+
 ## Migrated Data: protection class failure
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 On the original volume, mkpath_np at +0x7d74 returned 1 (EPERM) at +0x7d78 (11:58:13.803). After restoring the three stock directories, SQLite opened successfully (+0x3898c, 12:02:44.830); the catalog contained containers.sqlite3, its WAL and SHM, and the Staging parent. No database was supplied by the VM.
 
