@@ -94,7 +94,21 @@
 
 <!-- coderabbit-ai-generated-section:v1:15287a29e11c09bc2fa0f532663e110b1eda2d9f191ba4e2c3d163fa6c17dce9 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:6d45d301da217684301f98350633919c722c9eebd5ed1689869d447c541ca5fa -->
+
+## Data Protection scope decision (6597f60)
+
+Stop before reformatting. Both retained HFS+ headers lack bit 30. [Mount evidence and conversion limits](docs/backboardd_launch.md#hfs-protection-gate-on-15g77). Directory class assignment and durable regular-file encryption have different requirements. In Apple's [cp_new](https://github.com/apple-oss-distributions/hfs/blob/hfs-407.30.1/core/hfs_cprotect.c#L2370), directories need no file key, but normal protected files require raw and wrapped keys from [AKS filesystem services](https://github.com/apple-oss-distributions/hfs/blob/hfs-407.30.1/core/hfs_iokit.cpp#L272-L298).
+
+15G77 static trace (low kernel addresses): HFS calls 0x6d698d4 at 0x6d47a18, resolves AKSFileSystemKeyServices (string file offset 0xc1aa19), calls table +0x10 at 0x6d47a38 and checks errors and key lengths. AppleKeyStore 0x6954338–358 returns table 0x773f200; file offset 0x1b5f210 points to 0x6954618. Its call at 0x6954710 reaches 0x6955c64 then 0x6955d30 calls 0x695e5cc. At 0x695e6d0–6dc it dispatches selector 0x10. Table slot zero similarly leads via 0x69544cc and 0x6955f00 to selector 9 at 0x695dfdc.
+
+Neither selector is implemented by core-vm/include/d10ap_sep_keystore.h. Existing D-key support does not provide these services. This is a static dependency, not a captured protected-volume boot. Next scope: verify file-key creation, unwrap and class changes plus actual encrypted I/O and recovery across restarts on disposable media before moving the existing identity. No volume mutation or new boot.
+
 ## Backboardd staging on migrated Data (a730a65 through 77953a4)
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 Restore layout fixed for fresh and clean legacy seeds: mobile, root and root/Library. Run tools/migrate_data_dirs.py offline on either supported old seed only; populated or split catalogs require a filesystem-aware migration. Guest now creates containers.sqlite3. Native storage verification, both legacy migrations and keybag persistence passed. See [thread-correlated evidence](docs/backboardd_launch.md#migrated-data-protection-class-failure).
 
