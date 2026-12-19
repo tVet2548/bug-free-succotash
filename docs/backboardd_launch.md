@@ -2,7 +2,21 @@
 
 # 15G77 backboardd launch
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:5b226cae3e79e2656dd9f2d5fa394a22419138b32627f56a5c1b92f2f9faddf0 -->
+
+## Follow-up: successful RPC and pre-main SIGKILL
+
+In the first follow-up boot the named backboardd launch was requested by xpcproxy PID 59 at +72.3 s. Sandbox called 0x6b0d08c at +75.8 s. A read-only snapshot of the kernel message at 0xffffffe026b4af38 confirmed ID 0x13392fd4 at header+0x1c. The first probe printed zero because it read +0x14, the user Mach header layout. Six messages were observed queued at the destination port while PID 64 transitioned to containermanager. Do not interpret the delay as a lost send.
+
+PID 64 reached the demultiplexer at runtime 0x100da4374 (unslid 0x100018374) at +136.4 s. Each displayed request used the 0x38-byte user layout and reached the audit stage at +0x18574. A selected handler result at +146.52 s was 0, followed by the 0x13393038 send and PID 59 returning at 0x6b0d090 with x0=0 one millisecond later. PID 59 changed comm to backboardd and entered kernel exit at 0x74349c8 at +146.55 s with wait status 0x9. The syscall table at 0x70bea30 has sysent[1]=0x7434994; that wrapper shifts an ordinary exit status left by eight before calling the same exit path. The signal exit here instead came from 0x710f35c and retained the low-byte signal value 9. No main entry was logged. PIDs 90 and 103 reproduced the successful transport return followed by SIGKILL.
+
+PIDs are local to a boot. These results explain the observed attempts in this replay; they do not recover a signal record for the earlier boot's PIDs 94 or 106.
+
 ## Launch request
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 The iOS 11.4.1 image's `com.apple.backboardd.plist` has `RunAtLoad=true`, `KeepAlive=true`, `UserName=mobile` and `ProgramArguments=[/usr/libexec/backboardd]`. It advertises CARenderServer and the BackBoard HID/display Mach services. The launchd UART messages about job definition and HighPriorityIO do not establish exec.
 
