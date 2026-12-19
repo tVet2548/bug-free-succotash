@@ -28,7 +28,21 @@
 
 <!-- coderabbit-ai-generated-section:v1:0d990d09431029b551a2641aef752770399b2485b553683ef50103656bce1d5d -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:80c569d0eead5396e782ce3eb3670462c3285177a5fa3d69470c7aece1a4787f -->
+
 # SEP progress
+
+## Reply phase 2: Record service evidence boundary
+
+- Done / Verified: Reviewed initSepKey and snapshot save/restore at d10ap_machine.cpp:684,1019,1265,1291. The key file is device identity material; it cannot tell the guest which bag a request names. Assumption: absence of a guest bag is distinct from missing or unreadable SEP storage.
+- Blocked / UNVERIFIED: No proven absence response, context creation, selector 3 identity, sequence rejection rule or wrap hierarchy. Per hard rule 2 no service state schema, snapshot binding or replies coded.
+- In progress / Next steps: Run trace and guest tests; require labeled reference exchanges per docs/sep_reference.md.
+- Latest commit entering phase: 8a49ea31f4052dcea4cf004e9bd8b662d316e18d
+
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Reply phase 1: Map client branches and trace bounded SEP output reads
 
