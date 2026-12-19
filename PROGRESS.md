@@ -36,7 +36,17 @@
 
 <!-- coderabbit-ai-generated-section:v1:b4e73fe3c5bf79af51df1b5ec6016455775b5f8b3d605e8eb040e4caaff2273d -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:2545d2ffb8dbd819ce817766753069272ab0d6df5f596ca31d80563efa9b5097 -->
+
 # SEP progress
+
+## D10 PMGR counters and guest-only UART
+
+[Driver and ADT evidence](docs/pmgr.md). Native OpenSSL build c99ff8e, two timeout 180 boots (175 seconds internally) with the existing data-v1.hfs: unchanged systembag.kb hash be60c340…a9ff0, no unmapped MMIO warnings. No hit count or evidence of a power wait. APFS verbose boot now requests serial=3. Read logs/uart_guest.log for guest TX, logs/uart_kernel.log for the legacy combined trace. Both show DONE MKB_INIT and launchd reading the SpringBoard definition, not proof of startup. Both show logd exiting on signal 5 and service initialization failing to chdir to /tmp (ENOENT). IPSW tmp links to private/var/tmp; the mounted Data lacks that directory and db/timezone.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- coderabbit-ai-generated:v1 -->
 
