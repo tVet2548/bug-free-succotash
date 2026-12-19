@@ -23,6 +23,9 @@ inline KeyStoreLayout checkKeyStoreLayout(uint8_t selector, const uint8_t* data,
         case 4: // state (0x69629e4)
             fieldsBeforeLength = 20; // result, u64, two u32
             break;
+        case 0x1b: // caller cleanup: result and u64 only
+            fieldsBeforeLength = 8;
+            break;
         case 2: // save: fixed-width handle instead of a counted blob
         case 3: // 0x69627dc
             fieldsBeforeLength = 12; // result, u64
@@ -45,6 +48,7 @@ inline KeyStoreLayout checkKeyStoreLayout(uint8_t selector, const uint8_t* data,
     // The protected context path transforms the body before field decoding.
     if (contextBytes > 0x1c && (data[4 + 0x1c] & 1)) return KeyStoreLayout::Unknown;
     if (le32(data + resultOffset) != 0) return KeyStoreLayout::Invalid;
+    if (selector == 0x1b) return size == resultOffset + 12 ? KeyStoreLayout::Valid : KeyStoreLayout::Invalid;
     if (selector == 2) return size == resultOffset + 16 ? KeyStoreLayout::Valid : KeyStoreLayout::Invalid;
     const size_t blobLengthOffset = resultOffset + fieldsBeforeLength;
     const size_t blobOffset = blobLengthOffset + 4;
@@ -64,7 +68,7 @@ inline int keyStoreRequestError(uint8_t selector, const uint8_t* data, size_t si
     const auto layout = checkKeyStoreLayout(selector, data, size);
     if (layout == KeyStoreLayout::Invalid) return -13;
 #ifdef IOSVM_SEP_OPENSSL
-    if (layout != KeyStoreLayout::Valid || size < 92 || data[0] != 72 || data[1] || data[2] || data[3])
+    if (layout != KeyStoreLayout::Valid || size < 88 || data[0] != 72 || data[1] || data[2] || data[3])
         return 0;
     const auto* context = data + 4;
     if (context[16] != 1 || context[17] || context[18] || context[19]) return -13;
@@ -83,17 +87,21 @@ inline int keyStoreRequestError(uint8_t selector, const uint8_t* data, size_t si
     auto word = [](const uint8_t* p) {
         return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
     };
-    const auto handle = word(data + 88);
+    const uint64_t caller = word(data + 80) | (uint64_t{word(data + 84)} << 32);
+    const auto handle = selector == 0x1b ? 0 : word(data + 88);
     uint8_t response[148]{};
     std::memcpy(response, data, 76);
     size_t bytes = 84;
-    if (selector == 1) {
+    if (selector == 0x1b) {
+        bag->releaseCaller(caller);
+        bytes = 80; // context and result, no caller in reply
+    } else if (selector == 1) {
         if (size != 100 || handle != 0 || word(data+92) != UINT32_MAX) return 0;
-        if (!bag->create(*key)) return -1;
+        if (!bag->create(*key, caller)) return -1;
         response[80] = VirtualSystemBag::temporary;
     } else if (selector == 2) {
         VirtualSystemBag::Blob saved{};
-        if (!bag->save(handle, saved)) return -3;
+        if (!bag->hasHandle(handle, caller) || !bag->save(handle, saved)) return -3;
         response[80] = saved.size();
         std::memcpy(response+84, saved.data(), saved.size());
         bytes += saved.size();
@@ -101,10 +109,10 @@ inline int keyStoreRequestError(uint8_t selector, const uint8_t* data, size_t si
         VirtualSystemBag::Blob saved{};
         if (handle != saved.size()) return -1;
         std::memcpy(saved.data(), data+92, saved.size());
-        if (!bag->load(*key, saved)) return -1;
+        if (!bag->load(*key, saved, caller)) return -1;
         response[80] = VirtualSystemBag::temporary;
     } else {
-        if (!bag->active() || handle > VirtualSystemBag::temporary) return -3;
+        if (!bag->hasHandle(handle, caller)) return -3;
         if (word(data+92) != UINT32_MAX || size != 100) return 0;
         bytes = 92;
     }

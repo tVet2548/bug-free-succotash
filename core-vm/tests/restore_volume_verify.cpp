@@ -21,6 +21,8 @@ int main() {
     assert(b.close());
     std::filesystem::resize_file(std::string(path)+"/data-v1.hfs", 12);
     assert(!b.open(path, true, init, accept));
+    std::filesystem::remove(std::string(path)+"/data-v1.hfs");
+    assert(!b.open(path, true, init, accept));
     assert(created == 1);
     std::filesystem::remove_all(path);
 }

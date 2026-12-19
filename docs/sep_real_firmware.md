@@ -1,6 +1,6 @@
 <!-- coderabbit-ai-generated:v1 -->
 
-<!-- coderabbit-ai-generated-section:v1:dd5565baaf044817b148473bb50354c79c18deb0e4df4e7a2e8dd923d5d33a1d -->
+<!-- coderabbit-ai-generated-section:v1:36c15063bc6f3dddf625779e2e9a4a8ec32adf6bb1d413bcd81d5bc665b8c21e -->
 
 # D10AP SEP firmware — iOS 11.4.1 (15G77)
 
@@ -195,5 +195,17 @@ This confirms how a save returns bytes. It does not supply the bag serializer, a
 ## Host implementation: virtual system bag
 
 The OpenSSL build implements the clear v1 no-passcode subset. The guest file is a binary property list: KeyBagKeys (data, MobileKeyBag +0x1ffc/+0x2008) and KeyBagVersion (string "1", CFStrings 0x36fe8/0x37008 at +0x1784–0x1794). keybagd +0x18f98 reads a property list; +0x24ce0 looks up KeyBagKeys. The data itself is opaque to that reader. Our VSB1 encoding uses the VM's persistent key and AES-256-GCM to protect a newly generated 32-byte bag secret, with a random 12-byte nonce and 16-byte tag. It is VM-specific, not a hardware bag or a complete class-key implementation. The no-passcode model has a system handle 0 and temporary handle 1. Only an active bag can answer query mode with zero lock bits; hardware flags and additional operations remain unverified.
+
+## After MKB_INIT: SKS 0x1b (15G77)
+
+After method 14 succeeds, keybagd reaches +0x24e00, then +0x24f20 and the exit(0) call at +0x24f38. The next observed mailbox request on both cold boots is selector 27, sequence 2, 88 bytes.
+
+- Entry 0x151404 (0x151038 + 27 × 36) points to codec 0x10237c and wrapper 0x1024e0. At 0x10244c–0x102466 the codec conditionally transfers the u64 at struct +0x4c, on the request side only. For clear v1 the request is a counted 72-byte context, zero result and caller; the response is context and result (80 bytes).
+- 0x1024ea–0x102526 rejects a nonzero result or missing caller, runs context setup and dispatches to 0x114992. That routine calls 0x10f33a with handle −1 (owner comparison at 0x10f35e–0x10f370, cleanup call at 0x10f3ac). It then checks flag 0x80 and a second owner at 0x1149c4–0x1149e0, releases matching auxiliary entries via 0x111748 and returns zero at 0x114a10.
+- The VM only has one temporary handle and the global system bag. Track the creating/loading caller, release its temporary handle on cleanup and retain the system bag. No flag-0x80 or auxiliary resources are modeled.
+
+### Limits of the post-cleanup trace
+
+In the first 175-second run with cleanup, selector 4 succeeded again ~44 s after selector 27. The later MMIO reads at PA 0x600014110/108 (unslid kernel PCs 0xfffffff0069c1120/1130) and writes at 0x600014104/100 (PCs 0xfffffff0069c0fe0/0fe4) are ApplePMGR bridge byte counters. The kext Mach-O at kernelcache.raw +0x98aa00 maps __TEXT at 0xfffffff005e76a00. References at +0x69c10b0 and +0x69c0f30 relative to 0xfffffff000000000 resolve to _readBridgeByteCounters and _enableBridgeByteCounters (strings at file +0x993717 and +0x9934ee). These are not evidence of a reset or its cause. Trace the next userland startup service and any actual reboot syscall before changing MMIO behavior.
 
 <!-- /coderabbit-ai-generated:v1 -->

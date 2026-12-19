@@ -18,10 +18,18 @@ public:
     static constexpr uint32_t system = 0;
 
     bool active() const { return active_; }
-    void reset() { active_ = false; blob_ = {}; }
+    void reset() { active_ = false; owner_ = 0; blob_ = {}; }
+
+    bool hasHandle(uint32_t handle, uint64_t caller) const {
+        return active_ && (handle == system ||
+            (handle == temporary && caller != 0 && caller == owner_));
+    }
+    void releaseCaller(uint64_t caller) {
+        if (owner_ == caller) owner_ = 0;
+    }
 
     // VSB1 | 96-bit nonce | encrypted 256-bit bag secret | GCM tag.
-    bool create(const VirtualSepKey& key) {
+    bool create(const VirtualSepKey& key, uint64_t caller = 0) {
         if (active_) return false;
         Blob candidate{'V','S','B','1'};
         std::array<uint8_t, 32> secret{};
@@ -31,6 +39,7 @@ public:
         OPENSSL_cleanse(secret.data(), secret.size());
         if (!ok) return false;
         blob_ = candidate;
+        owner_ = caller;
         active_ = true;
         return true;
     }
@@ -41,14 +50,15 @@ public:
         return true;
     }
 
-    bool load(const VirtualSepKey& key, Blob candidate) {
+    bool load(const VirtualSepKey& key, Blob candidate, uint64_t caller = 0) {
         if (std::memcmp(candidate.data(), "VSB1", 4) != 0 ||
-            (active_ && candidate != blob_)) return false;
+            (active_ && candidate != blob_) || (owner_ && owner_ != caller)) return false;
         std::array<uint8_t, 32> secret{};
         bool ok = crypt(false, key, candidate, secret.data());
         OPENSSL_cleanse(secret.data(), secret.size());
         if (!ok) return false;
         blob_ = candidate;
+        owner_ = caller;
         active_ = true;
         return true;
     }
@@ -75,6 +85,7 @@ public:
     }
 
 private:
+    uint64_t owner_ = 0;
     bool active_ = false;
     Blob blob_{};
 

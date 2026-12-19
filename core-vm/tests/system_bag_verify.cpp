@@ -25,6 +25,16 @@ int main() {
     assert(call(2,92) == 0 && length == 148 && reply[80] == 64);
     VirtualSystemBag::Blob blob{};
     std::memcpy(blob.data(), reply+84, blob.size());
+    packet[80] = 2;
+    assert(call(0x1b, 88) == 0 && length == 80);
+    assert(call(2, 92) == -3);
+    packet[80] = 1;
+    assert(call(2, 92) == 0 && length == 148);
+    assert(call(0x1b, 92) == -13);
+    assert(call(0x1b, 88) == 0 && length == 80);
+    assert(call(2, 92) == -3);
+    packet[88] = 0;
+    assert(call(4, 100) == 0 && length == 92);
     auto plist = bag.encode(blob);
     // Reopen the actual seeded disk with a fresh key store. Losing the
     // binding key or damaging the saved blob must not call init again.

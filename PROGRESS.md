@@ -50,7 +50,17 @@
 
 <!-- coderabbit-ai-generated-section:v1:abc729e19a0cb4bd3f5637fb9ab53d43c917cd61b1e02970c38a60116d79c95e -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:d7b65535a6df6aca54ec88c6c87e49ca0043b916464b5e8f9e89aea0c024581f -->
+
+## 15G77: caller cleanup and second state query
+
+After implementing SKS 0x1b, ran two more cold boots of the native OpenSSL VM (180 s timeout, 175 s internal). First provisioned, second loaded; both extracted systembag.kb files matched byte for byte by SHA-256. A ready marker now prevents reinitialization if the entire volume disappears. Both traces: method 14 = 0, keybagd +0x24f20, SKS 27 success, SKS 4 success again ~44 s later. Neither showed the old +0x24590 path. Last UART events: ApplePMGR bridge counters, [offsets and interpretation](docs/sep_real_firmware.md). No SpringBoard confirmation. Next: trace userland service starts/exits after keybagd and any reboot syscall.
+
 ## 15G77: one-time VM restore and cold boot comparison
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 Use the native runner with IOSVM_SEP_OPENSSL and libcrypto. The synthetic data partition is a sparse 1 GiB HFS+ image in sep-state/data-v1.hfs. Initialization writes the encrypted VM bag into /keybags/systembag.kb before publication. Existing volumes are reopened and authenticated; a bad key or file aborts startup. The reader supports the original seed catalog and extent only. A moved record or reallocated file needs a general HFS+ reader. The original seed and initialized image both triggered a minor volume header warning in Linux fsck.hfsplus.
 
