@@ -50,7 +50,17 @@ During the boot, immediate post-DMA readback saw pages 0–15 and 62–68 only. 
 
 A separate native replay built the 4 KiB GPT view over the read-only VM rootfs and read all 69 pages via D10ApMachine::diskReadBytes (512-byte pieces), transferNvmePrpDataLocked and nvmmuTranslateLocked using a test tag and noncontiguous RAM pages. Both directions matched. The full fork compared equal. The separately extracted 16-byte decmpfs metadata matched too. After expansion, cmp found zero differing bytes in 788032; both SHA-256 values were c37f59fb7e75b8b478715600babe68883ac06637dd30b7efe49728cbaacf9b38. This tests the full read path separately from live demand paging, not later guest memory contents.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:4ba12c4303e6a5cd00d4b8f375b5b7032517469d2f0ea71a69ad3a75eeda739c -->
+
+## Repair decision
+
+The guest runs its own XNU policies. The measured failure is a nonzero Sandbox label update, with a successful AMFI callback and matching executable bytes. No missing CodeDirectory parser feature or faulty DMA transfer was demonstrated. There is no basis for a storage or verifier change. The next diagnostic is to compare the guest's system-container metadata and normal service diagnostics with a restored 15G77 fixture. Transport success alone does not validate the returned container data.
+
 ## Container RPC and exit validation
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
