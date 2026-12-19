@@ -4889,10 +4889,11 @@ void D10ApMachine::writePhysicalAtPa(uint64_t paddr, uint64_t value, uint8_t siz
                         char line[192];
                         const auto count = ++sepKeyStoreTraceCount_;
                         const char* layout = "unknown";
-                        if (header.selector == kD10KeyStoreStateSelector) {
-                            layout = hasD10KeyStoreStateRequestLayout(
-                                guestRam_ + header.inputOffset, header.inputBytes)
-                                ? "valid" : "invalid";
+                        switch (checkKeyStoreLayout(header.selector, guestRam_ + header.inputOffset,
+                                                    header.inputBytes)) {
+                            case KeyStoreLayout::Valid: layout = "valid"; break;
+                            case KeyStoreLayout::Invalid: layout = "invalid"; break;
+                            case KeyStoreLayout::Unknown: break;
                         }
                         std::snprintf(line, sizeof(line),
                             "[SEP_CTRL] unsupported KeyStore #%u endpoint=0x12 sequence=0x%02x "

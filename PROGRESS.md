@@ -12,7 +12,21 @@
 
 <!-- coderabbit-ai-generated-section:v1:6315954b41a396094d976b683b00edbaa92bc1efbf396f15f11a162fa5a1ff06 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:043a71721255a07740874ea15e12e661ca757932e6bd3679f02cf93d3d5018d3 -->
+
 # SEP progress
+
+## Phase 3: Validate proven SKS request shapes for selectors 1, 3 and 4
+
+- Done / Verified: Added separate structural validation for common prefix, result and counted data per docs/sep_0x12.md.
+- Blocked / UNVERIFIED: Hard rule 2 blocks guessing SEP errors, state or wrapping. No new state file or snapshot contract for an unproven service.
+- In progress / Next steps: Test boundaries and boot.
+- Latest commit entering phase: 5ba49311cdf1b69331ab15c4f995b3512420b510
+
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Phase 2: Document 15G77 selector codecs and reply checks
 

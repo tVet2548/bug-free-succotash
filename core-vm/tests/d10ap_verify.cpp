@@ -6109,23 +6109,26 @@ int main() {
     {
         // Synthetic envelope with a three-byte blob and one byte of padding.
         std::array<uint8_t, 104> body{};
+        auto validState = [](const uint8_t* data, size_t size) {
+            return checkKeyStoreLayout(4, data, size) == KeyStoreLayout::Valid;
+        };
         body[0] = 72;
-        assert(hasD10KeyStoreStateRequestLayout(body.data(), 100));
+        assert(validState(body.data(), 100));
         body[96] = 3;
-        assert(hasD10KeyStoreStateRequestLayout(body.data(), body.size()));
-        assert(!hasD10KeyStoreStateRequestLayout(body.data(), 103)); // Missing padding.
+        assert(validState(body.data(), body.size()));
+        assert(!validState(body.data(), 103)); // Missing padding.
         body[96] = 5;
-        assert(!hasD10KeyStoreStateRequestLayout(body.data(), body.size())); // Oversize blob.
+        assert(!validState(body.data(), body.size())); // Oversize blob.
         body[99] = 0xff;
-        assert(!hasD10KeyStoreStateRequestLayout(body.data(), body.size()));
+        assert(!validState(body.data(), body.size()));
         body[99] = 0;
         body[96] = 0;
         body[76] = 1;
-        assert(!hasD10KeyStoreStateRequestLayout(body.data(), 100)); // Request result must be zero.
+        assert(!validState(body.data(), 100)); // Request result must be zero.
         body[76] = 0;
         body[0] = 73;
-        assert(!hasD10KeyStoreStateRequestLayout(body.data(), 100)); // Wrong context size.
-        assert(!hasD10KeyStoreStateRequestLayout(body.data(), 99)); // Truncated metadata.
+        assert(!validState(body.data(), 100)); // Wrong context size.
+        assert(!validState(body.data(), 99)); // Truncated metadata.
     }
 
     // Part Z: I2C SMSTA is write-1-to-clear; echoing the driver's clear mask back panicked
