@@ -336,7 +336,29 @@ Both runs emitted method 14 not-found, SKS 3 success, “set handle 1 as special
 
 In run 2 current process (AP 0x7508a98 and name +0x268 at 0x743de04) identified keybagd PID 14 at the store (+45 s). At +106 s containermanager PID 64 passed 0x695bb10 → 0x695bb14. Its next call at 0x695bb34 goes to 0x695eeec → 0x695ef68, matching unsupported selector 0x19, sequence 8, 96 bytes in the same millisecond. No 0x695bb38 return before shutdown. MobileKeyBag _aks_get_device_state and _aks_get_extended_device_state select methods 17/35 at 0x1d8bc/0x1d9a4. SEPOS slot 0x1513bc. Both runs logged four timeout strikes 80 s apart. DataMigration PID 94 entered method 34 at 0x695a3c0 → 0x695537c, but neither 0x69553f4 nor 0x695a440 was hit. No method 34 success or observed Skey read completion.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:b9af8d63a78f0f09060dd3ee645a537d6f528ab08280c542ea467ac6481a04bc -->
+
 SpringBoard entry candidates at +137/+133 s (instruction 0xa9bc5ff8 at executable page offset 0x1d48); no backboardd match (0x6db923e9 at +0x33bc). No observed panic or unmapped MMIO. Of 31 RGBA samples per run at 15-second intervals, 12 differed from the early image starting at +300 s, then 14 on the second boot from +270 s. Inspected samples show horizontal bands, not a recognizable UI. Guest FB writes: 1579600 / 2230152. No evidence of a completed compositor swap.
+
+### SKS 0x19: get device state
+
+15G77 endpoint 0x12 slot 0x1513bc: codec 0x101ed4, wrapper 0x102080, service 0x11480e. AP 0x695bb34 calls 0x695eeec. AP 0x695ef3c–74 and SEP 0x101fbc/0x101fd2/0x101fe8 give 96 request bytes: shared context through +75, result at +76, caller at +80, handle +88, mode +92. In a baseline replay Container Manager PID 64 passed 0x695bb14 at 09:59:40.823, then handle 0 mode 1 arrived at 09:59:40.834. The earlier run's four strikes at 09:48:21/09:49:41/09:51:01/09:52:21 followed the request at 09:47:01. The backboardd entry probe did not fire after any strike, nor did the call return at 0x695bb38. These are not four observed launches or four separate requests.
+
+0x1020be–ca passes the handle and mode to the service. The 0x1146f4 lookup returns −3 on miss (0x114806). The VM supports only the active system handle of its no-passcode bag. The helper clears 42 bytes at 0x114700–10. 0x114874–0x114950 uses the following DER UTF8String labels (pointer table 0x151cb0–e0; bytes at 0x1449fa–0x144a3d) with INTEGER values:
+
+| Labels | Source in 0x1146e0 helper |
+|---|---|
+| ss, sls | State flags (+0x110) with bit 3 if counter ≥5 (0x114780–96, 0xfd326); low bit forces 1, otherwise mode selects the projection of +0x148 (0x1147be–fc). |
+| sb, sfa | Timer helper 0xfd350 and counter +0x128 (0xfd2c6; 0x114798–a6). |
+| sgs | +0x98 with list comparison bit (0x114720–58). |
+| sas, sgpe | Predicates on +0x14c and +0x84/+0x148 (0x11475a–7e). |
+| srcd, sr | Optional +0x214/+0x218 pair at 0x1147a8–ba and cleared trailing field. |
+
+The VM models the same zero flags as selector 4, unlocked state (0x10f9b0–c2 with bit 1 clear), no counters, timer, list or optional data. Both modes 0 and 1 project this state to zero. These are model inputs, not measurements from an enrolled device. 0x10b4d2–0x10b600 encodes SEQUENCE pairs; 0x10b014 sorts and emits a constructed SET at 0x10b154–5c. The zero-state dictionary is 91 bytes. The reply uses the existing context, zero result, LE32 count at +80 and dictionary at +84 plus one alignment byte (0x102002, 0x1200a2–c6), 176 bytes total. AP 0x695ef7c–90 copies out only on success; 0x695bb38–60 translates status and forwards the counted buffer. MobileKeyBag +0x1d944–5c checks the IOKit result before decoding.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 

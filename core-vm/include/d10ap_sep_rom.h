@@ -12,6 +12,7 @@ namespace iosvm {
 // Models the AP-facing ROM and mailbox transport only. The
 // firmware, protected execution environment and keystore are separate.
 struct D10ApSepRom {
+    static constexpr uint32_t kTransferBytes = 0x4000;
     static constexpr uint32_t kMaskSet = 0x4000;
     static constexpr uint32_t kMaskClear = 0x4004;
     static constexpr uint32_t kTxControl = 0x4008;
@@ -226,7 +227,6 @@ private:
         ++queued;
     }
 
-    static constexpr uint32_t kTransferBytes = 0x4000;
     static constexpr uint32_t kAwaitingPage = 1; // below the first guest DRAM page
 
     bool transferFits(size_t slot, uint32_t page) const {

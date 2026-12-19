@@ -1,3 +1,4 @@
+#include <openssl/asn1.h>
 #include "d10ap_sep_keystore.h"
 #include "system_bag_volume.h"
 #include <cassert>
@@ -8,7 +9,7 @@ int main() {
     VirtualSepKey key{};
     key[0] = 1;
     VirtualSystemBag bag, loaded;
-    uint8_t packet[1128]{72}, reply[148]{};
+    uint8_t packet[1128]{72}, reply[176]{};
     packet[20] = packet[80] = 1;
     size_t length = 0;
     auto call = [&](int op, size_t size) {
@@ -16,7 +17,7 @@ int main() {
         SHA256(packet+20, size-20, digest);
         std::memcpy(packet+4, digest, 16);
         length = 0;
-        return keyStoreRequestError(op, packet, size, &bag, &key, reply, &length);
+        return keyStoreRequestError(op, packet, size, &bag, &key, reply, &length, sizeof(reply));
     };
     std::memset(packet+92, 255, 4);
     assert(call(1,100) == 0 && length == 84 && reply[80] == 1);
@@ -158,6 +159,11 @@ int main() {
     assert(call(4, 100) == -3);
     packet[88] = 64;
     std::memcpy(packet+92, blob.data(), blob.size());
+    packet[88] = 0;
+    packet[92] = 1;
+    assert(call(0x19,96) == -3 && !length);
+    packet[88] = 64;
+    std::memcpy(packet+92, blob.data(), blob.size());
     assert(call(3,156) == 0 && length == 84 && reply[80] == 1);
     std::memset(packet+88, 0, sizeof(packet)-88);
     packet[88] = 1;
@@ -172,4 +178,19 @@ int main() {
     packet[88] = 0;
     std::memset(packet+92, 255, 4);
     assert(call(4, 100) == 0 && length == 92);
+    std::memset(packet+92, 0, 4);
+    packet[92] = 1;
+    assert(call(0x19,92) == -13 && !length);
+    assert(call(0x19,100) == -13 && !length);
+    assert(call(0x19,96) == 0 && length == sizeof(reply));
+    assert(reply[80] == 91 && reply[175] == 0);
+    unsigned char digest[32];
+    SHA256(reply+20, length-20, digest);
+    assert(!std::memcmp(reply+4, digest, 16));
+    const unsigned char* cursor = reply+84;
+    auto* fields = d2i_ASN1_SET_ANY(nullptr, &cursor, reply[80]);
+    assert(fields && sk_ASN1_TYPE_num(fields) == 9 && cursor == reply+175);
+    sk_ASN1_TYPE_pop_free(fields, ASN1_TYPE_free);
+    packet[92] = 2;
+    assert(call(0x19,96) == 0 && !length);
 }

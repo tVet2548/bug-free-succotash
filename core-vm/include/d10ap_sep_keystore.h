@@ -24,6 +24,9 @@ inline KeyStoreLayout checkKeyStoreLayout(uint8_t selector, const uint8_t* data,
         case 4: // state (0x69629e4)
             fieldsBeforeLength = 20; // result, u64, two u32
             break;
+        case 0x19: // device state: result, caller, handle, mode
+            fieldsBeforeLength = 16;
+            break;
         case 0x0b: // new D-key (0x6963a18)
         case 0x1b: // caller cleanup: result and u64 only
             fieldsBeforeLength = 8;
@@ -54,6 +57,7 @@ inline KeyStoreLayout checkKeyStoreLayout(uint8_t selector, const uint8_t* data,
     if (contextBytes > 0x1c && (data[4 + 0x1c] & 1)) return KeyStoreLayout::Unknown;
     if (le32(data + resultOffset) != 0) return KeyStoreLayout::Invalid;
     if (selector == 0x0b || selector == 0x1b) return size == resultOffset + 12 ? KeyStoreLayout::Valid : KeyStoreLayout::Invalid;
+    if (selector == 0x19) return size == resultOffset + 20 ? KeyStoreLayout::Valid : KeyStoreLayout::Invalid;
     if (selector == 2 || selector == 5) return size == resultOffset + 16 ? KeyStoreLayout::Valid : KeyStoreLayout::Invalid;
     const size_t blobLengthOffset = resultOffset + fieldsBeforeLength;
     const size_t blobOffset = blobLengthOffset + 4;
@@ -67,7 +71,8 @@ inline KeyStoreLayout checkKeyStoreLayout(uint8_t selector, const uint8_t* data,
 inline int keyStoreRequestError(uint8_t selector, const uint8_t* data, size_t size
 #ifdef IOSVM_SEP_OPENSSL
                                 , VirtualSystemBag* bag = nullptr, const VirtualSepKey* key = nullptr,
-                                uint8_t* reply = nullptr, size_t* length = nullptr
+                                uint8_t* reply = nullptr, size_t* length = nullptr,
+                                size_t capacity = 148
 #endif
                                 ) {
     const auto layout = checkKeyStoreLayout(selector, data, size);
@@ -94,10 +99,36 @@ inline int keyStoreRequestError(uint8_t selector, const uint8_t* data, size_t si
     };
     const uint64_t caller = word(data + 80) | (uint64_t{word(data + 84)} << 32);
     const auto handle = size >= 92 ? word(data + 88) : 0;
-    uint8_t response[148]{};
+    uint8_t response[176]{};
     std::memcpy(response, data, 76);
     size_t bytes = 84;
-    if (selector == 0x0b) {
+    if (selector == 0x19) {
+        if (!bag->hasHandle(handle, caller)) return -3;
+        if (handle != VirtualSystemBag::system || word(data+92) > 1) return 0;
+
+        // 15G77 SEPOS 0x11480e: DER SET of UTF8String/INTEGER pairs.
+        // The selected VM bag has zero lock flags (as for selector 4),
+        // no passcode, retries, delay, generation changes or recovery state.
+        // Both query modes project this unlocked state identically.
+        auto* out = response + 84;
+        out[0] = 0x31;
+        size_t pos = 2;
+        for (const char* name : {"sb","sr","ss","sas","sfa","sgs","sls","sgpe","srcd"}) {
+            const size_t n = std::strlen(name);
+            out[pos++] = 0x30;
+            out[pos++] = uint8_t(n + 5);
+            out[pos++] = 0x0c;
+            out[pos++] = uint8_t(n);
+            std::memcpy(out + pos, name, n);
+            pos += n;
+            out[pos++] = 2;
+            out[pos++] = 1;
+            out[pos++] = 0;
+        }
+        out[1] = uint8_t(pos - 2);
+        response[80] = uint8_t(pos);
+        bytes += (pos + 3) & ~size_t{3};
+    } else if (selector == 0x0b) {
         // 0xfffa2: counted response following the result, no caller echo.
         VirtualSystemBag::WrappedDKey wrapped{};
         if (!bag->createDKey(*key, wrapped)) return -1;
@@ -155,6 +186,7 @@ inline int keyStoreRequestError(uint8_t selector, const uint8_t* data, size_t si
         if (word(data+92) != UINT32_MAX || size != 100) return 0;
         bytes = 92;
     }
+    if (bytes > capacity) return -1;
     if (!RAND_bytes(response+24, 8) || !SHA256(response+20, bytes-20, digest)) return -1;
     std::memcpy(response+4, digest, 16);
     std::memcpy(reply, response, bytes);

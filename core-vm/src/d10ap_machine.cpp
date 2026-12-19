@@ -5001,7 +5001,7 @@ void D10ApMachine::writePhysicalAtPa(uint64_t paddr, uint64_t value, uint8_t siz
                     size_t bytes = 0;
                     const int error = keyStoreRequestError(header.selector, input, header.inputBytes,
                         &systemBag_, sepKeyPresent_ ? &sepKey_ : nullptr,
-                        guestRam_ + header.outputOffset, &bytes);
+                        guestRam_ + header.outputOffset, &bytes, D10ApSepRom::kTransferBytes);
                     if (bytes && header.selector == 2 && !dataVolume_.sync()) {
                         sepRom_.replyKeyStoreError(-1);
                         syncSepRxIrqLocked();
