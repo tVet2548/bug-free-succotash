@@ -18,7 +18,17 @@ The diagnostic runner for this phase calls the public framebuffer copy method ev
 
 On the extended boot of the selector implementation, SpringBoard reached its entry probe at +273 s, and selector 0x2a was answered at +396 s. All 31 captures (15 s through 465 s) had SHA-256 `13ccf0a78b240d0c930ab767c6ca33a0451183af596ec0362aca889ff27c74c2`. Their only nonblack pixels formed an 8×16 white rectangle at (0,0). The guest write counter stayed at 501680 with no disp0 surface change. This confirms no new sampled image, including after the reply. The native verifier's Part R passed its synthetic disp0 surface, stride conversion and vblank test. Android presentation was not exercised.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:0d4c255acef0acca31ccabef6858c88159c161ddf20e5500c9daabced7d4b318 -->
+
+## Indexed FP retest (262b98e)
+
+15G77, 475 s internal stop under timeout 480: VM still running after 18,574,610,432 instructions. At +290.4 s the 0x4f8610a7 probe matched PC 0x1aab9d15c five times (probe capped there), with further IOSurfaceCreate entries 17 ms later. No subsequent CPU halt. Two GetMainDisplay, two Open and 15 Create entries; no Begin, Layer, End or backboardd main match. Eight SpringBoard entry candidates do not prove eight restarts. No PID attribution for display entries. Last guest UART event: AppleH9CamIn user client for mediaserverd PID 25. All 31 samples matched the boot image, 501680 writes. Same bag SHA-256 before and after both this boot and a 60 s restart through DONE MKB_INIT.
+
 ## Backboard and display contract (15G77)
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 The guest /usr/libexec/backboardd Mach-O LC_MAIN entry is +0x73bc. The launch plist names that path; the service definition is not execution evidence. The native probe matches the 32 entry bytes (first words 0x6db923e9, 0xa9016ffc) at 16 KiB page offset 0x33bc within the executable VA range. It follows the resulting TTBR0, recording syscall PCs, return addresses and Mach message IDs, without message bodies. A separate SpringBoard LC_MAIN probe is the control.
 
