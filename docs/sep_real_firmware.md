@@ -362,7 +362,26 @@ SpringBoard entry candidates at +137/+133 s (instruction 0xa9bc5ff8 at executabl
 
 The VM models the same zero flags as selector 4, unlocked state (0x10f9b0–c2 with bit 1 clear), no counters, timer, list or optional data. Both modes 0 and 1 project this state to zero. These are model inputs, not measurements from an enrolled device. 0x10b4d2–0x10b600 encodes SEQUENCE pairs; 0x10b014 sorts and emits a constructed SET at 0x10b154–5c. The zero-state dictionary is 91 bytes. The reply uses the existing context, zero result, LE32 count at +80 and dictionary at +84 plus one alignment byte (0x102002, 0x1200a2–c6), 176 bytes total. AP 0x695ef7c–90 copies out only on success; 0x695bb38–60 translates status and forwards the counted buffer. MobileKeyBag +0x1d944–5c checks the IOKit result before decoding.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:9c88e0bdb7c857fef5f368368d9b8684d0e55dcefd99425999efe36f0354ea50 -->
+
 Live verification: Container Manager PID 64 reached 0x695bb14 then 0x695bb38 at +85 s and +78 s, about 1 ms apart per run. 28 then 16 successful SKS 25 replies, no timeout strikes before the [CPU halts](display_path.md). No backboardd main signature. This resolves the synchronous device-state wait but does not prove the outstanding sandbox RPC was serviced. In run 2 DataMigration PID 136 reached 0x69553f4 → 0x6955408 → 0x69554b4 and method 34 returned 0xe00002f0 at 0x695a440, then a device-state call returned. The bag SHA-256 remained 930f70ef9b3925a92a4d855bf205985ac1557182d49d4fe9da87758f037fb6d9 before and after both runs.
+
+### Filesystem key requests on 15G77
+
+Re-extracted SKS payload SHA-256 e19696475743a35cd7e4046b0f3a86ad02762c4377e7dc20489ffd95c0fb1f6f. Static offsets below refer to decrypted bytes. The table sizes are internal records, not message lengths. For clear v1, start with the counted 72-byte context and u32 result. Each counted field B is a u32 length followed by bytes rounded up to four (0x12009c–c6, 0x1200ea). Offsets below are record fields, not wire offsets.
+
+| SKS | Entry / size | Codec / wrapper / service | Request after result | Reply after result |
+|---|---|---|---|---|
+| 0x10 | 0x151278 / 136 | 0x100a24 / 0x100c74 / 0x111776 | u64 caller +4c, u32s +54/+58/+5c, B +60 | B +68/+70/+78, u32s +80/+84 |
+| 0x09 | 0x15117c / 124 | 0xffa14 / 0xffc1e / 0x1120e0 | u64 caller +4c, u32s +54/+58, B +5c, u32 +64 | B +68/+70, u32 +78 |
+
+Codec branches: 0x100af8–bf0 and 0xffae8–b9a. Guest kernel low addresses: 0x6954638 saves the requested class, passed at 0x695470c via 0x6955c90/0x6955d20 to the second u32 at 0x695e634. The 12-byte input at 0x6955d14 gives 116 bytes total. The class comes from HFS, not a fixed constant. See 0x695e6d0/0x695dfdc for dispatch. The adjacent [Apple HFS source](https://github.com/apple-oss-distributions/hfs/blob/hfs-407.30.1/core/hfs_cprotect.c#L998) generates missing persistent keys during vnode operations and also on class assignment (703); cp_generate_keys calls cp_new then cp_setxattr (2255, 2275). Guest HFS owns the EA.
+
+Creation can reach 0x11181e → 0x1119de → 0x111a86 → 0x10dff8 → 0x10e27a/0x10e2d0 → 0x11d38e. Unwrap reaches 0x112142 → 0x111ee6 → 0x111f5c → 0x10e338 → 0x10e404/0x10e4c8 → 0x11d7c4. These share the bag's RFC 3394 routines on those branches. Alternate calls at 0x10e1f4/0x10e22c and 0x10e518/0x10e552 preclude assuming a single universal format. No live protected-volume capture establishes the selected variant or all output meanings.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
