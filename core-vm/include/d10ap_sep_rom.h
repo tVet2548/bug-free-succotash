@@ -161,18 +161,29 @@ struct D10ApSepRom {
 
     static uint8_t endpoint(uint64_t message) { return static_cast<uint8_t>(message); }
     static uint8_t opcode(uint64_t message) { return static_cast<uint8_t>(message >> 16U); }
-    // 15G77 transport fields only. The opcode byte does not identify a
-    // MobileKeyBag selector. Never include transfer-buffer contents in logs.
+    // AppleSEPKeyStore 15G77 uses the low seven tag bits as the request
+    // selector and an independent sequence counter in the opcode byte.
     struct KeyStoreHeader {
-        unsigned opcode;
-        unsigned tag;
+        uint8_t sequence;
+        uint8_t selector;
         unsigned inputBytes;
+        size_t inputOffset;
+        size_t outputOffset;
     };
 
-    bool decodeKeyStoreHeader(KeyStoreHeader& header) const {
-        if (!keyStoreBuffersReady() || endpoint(lastCommand_) != 0x12) return false;
-        header = {opcode(lastCommand_), unsigned(lastCommand_ >> 8U) & 0x7fU,
-                  unsigned(lastCommand_ >> 48U)};
+    bool decodeKeyStoreHeader(size_t guestRamBytes, KeyStoreHeader& header) const {
+        // The AP sends requests with the reply bit and bytes 3 through 5 clear.
+        constexpr uint64_t reserved = 0x0000ffffff008000ULL;
+        if (!keyStoreBuffersReady() || endpoint(lastCommand_) != 0x12 ||
+            (lastCommand_ & reserved)) return false;
+        const auto bytes = unsigned(lastCommand_ >> 48U);
+        const uint64_t input = (uint64_t{transfers[1]} << 12) - kGuestDramBase;
+        const uint64_t output = (uint64_t{transfers[2]} << 12) - kGuestDramBase;
+        if (bytes > kTransferBytes || guestRamBytes < kTransferBytes ||
+            input > guestRamBytes - kTransferBytes || output > guestRamBytes - kTransferBytes)
+            return false;
+        header = {opcode(lastCommand_), static_cast<uint8_t>(lastCommand_ >> 8U), bytes,
+                  static_cast<size_t>(input), static_cast<size_t>(output)};
         return true;
     }
 

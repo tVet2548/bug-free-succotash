@@ -1,5 +1,6 @@
 #include "hfs_data_seed.h"
 #include "d10ap_machine.h"
+#include "d10ap_sep_keystore.h"
 #include "virtual_sep_key.h"
 #include "dual_logger.h"
 #include "sandbox_ffi.h"
@@ -4879,18 +4880,25 @@ void D10ApMachine::writePhysicalAtPa(uint64_t paddr, uint64_t value, uint8_t siz
             syncSepRxIrqLocked();
             if (result == D10ApSepRom::WriteResult::Unsupported) {
                 D10ApSepRom::KeyStoreHeader header{};
-                if (sepRom_.decodeKeyStoreHeader(header)) {
+                if (sepRom_.decodeKeyStoreHeader(guestRamSize_, header)) {
                     keyStoreBlocked_ = true;
                     // Distinguish repeated mailbox writes from guest-side timeout
                     // messages. Limit UART traffic independently of other endpoints.
                     constexpr unsigned traceLimit = 8;
                     if (sepKeyStoreTraceCount_ < traceLimit) {
-                        char line[160];
+                        char line[192];
                         const auto count = ++sepKeyStoreTraceCount_;
+                        const char* layout = "unknown";
+                        if (header.selector == kD10KeyStoreStateSelector) {
+                            layout = hasD10KeyStoreStateRequestLayout(
+                                guestRam_ + header.inputOffset, header.inputBytes)
+                                ? "valid" : "invalid";
+                        }
                         std::snprintf(line, sizeof(line),
-                            "[SEP_CTRL] unsupported KeyStore #%u endpoint=0x12 opcode=0x%02x "
-                            "tag=0x%02x inputBytes=%u%s", count, header.opcode, header.tag,
-                            header.inputBytes, count == traceLimit ? " (trace limit)" : "");
+                            "[SEP_CTRL] unsupported KeyStore #%u endpoint=0x12 sequence=0x%02x "
+                            "selector=0x%02x inputBytes=%u layout=%s%s", count,
+                            unsigned(header.sequence), unsigned(header.selector), header.inputBytes,
+                            layout, count == traceLimit ? " (trace limit)" : "");
                         DualLogger::instance().log(LogStream::UartKernel, line);
                     }
                 } else {

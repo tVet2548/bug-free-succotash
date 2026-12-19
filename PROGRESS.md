@@ -1,6 +1,20 @@
 <!-- coderabbit-ai-generated:v1 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:06d854b486202e63c61cf538b9d77b204fdf626b1b9a028079d5bdec5788e86b -->
+
 # SEP progress
+
+## Step 0: Map D10AP SEP and checkpoint validated request decoder
+
+- Done / Verified: Mapped mailbox and prior patch in docs/sep_codemap.md. Assumption: Octopus-December refers to the sole connected checkout bug-free-succotash matching these sources.
+- Blocked / UNVERIFIED: No service implementation or tracked guest runner.
+- In progress / Next steps: Check public sources.
+- Latest commit entering phase: 2344e24eacd93baf61f06828e752d7af7ca940d8
+
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Phase 0 — map
 

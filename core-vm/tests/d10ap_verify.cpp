@@ -1,5 +1,6 @@
 #include "paravirt_stubs.h"
 #include "d10ap_machine.h"
+#include "d10ap_sep_keystore.h"
 #include "dual_logger.h"
 #include "sandbox_ffi.h"
 #include "vm_config.h"
@@ -6076,16 +6077,26 @@ int main() {
         control(0x81d61c12020800ULL);
         control(0x400012050800ULL);
         D10ApSepRom::KeyStoreHeader header{};
+        constexpr size_t inputOffset = 0x81d61c000ULL - kGuestDramBase;
+        constexpr size_t outputOffset = 0x81d620000ULL - kGuestDramBase;
+        constexpr size_t mappedRam = outputOffset + 0x4000;
         constexpr uint64_t captured = 0x0064000000010412ULL;
         assert(sep.write(0x4010, captured, 8) == Result::Unsupported);
-        assert(!sep.decodeKeyStoreHeader(header) && !sep.irqAsserted());
+        assert(!sep.decodeKeyStoreHeader(mappedRam, header) && !sep.irqAsserted());
         assert(!sep.keyStoreBuffersReady()); // Output size alone is insufficient.
         control(0x81d62012030800ULL);
         assert(sep.keyStoreBuffersReady());
-        assert(!sep.decodeKeyStoreHeader(header)); // Last write was EP0 registration.
+        assert(!sep.decodeKeyStoreHeader(mappedRam, header)); // Last write was EP0 registration.
         assert(sep.write(0x4010, captured, 8) == Result::Unsupported);
-        assert(sep.decodeKeyStoreHeader(header));
-        assert(header.opcode == 1 && header.tag == 4 && header.inputBytes == 100);
+        assert(!sep.decodeKeyStoreHeader(mappedRam - 1, header));
+        assert(sep.decodeKeyStoreHeader(mappedRam, header));
+        assert(header.sequence == 1 && header.selector == 4 && header.inputBytes == 100);
+        assert(header.inputOffset == inputOffset && header.outputOffset == outputOffset);
+        for (const uint64_t invalid : {captured | 0x8000ULL, captured | 0x1000000ULL,
+                                       0x4001000000010412ULL}) {
+            assert(sep.write(0x4010, invalid, 8) == Result::Unsupported);
+            assert(!sep.decodeKeyStoreHeader(mappedRam, header) && !sep.irqAsserted());
+        }
         assert(!sep.irqAsserted());
         assert(sep.write(0x4010, 0x10412, 4) == Result::Register);
         assert(sep.write(0x4014, 0x00640000, 4) == Result::Unsupported);
@@ -6093,6 +6104,28 @@ int main() {
         assert(sep.write(0x4010, 0x010812, 8) == Result::Unsupported);
         assert(!sep.irqAsserted());
         std::cout << "D10 SEP ROM and transfer registration OK\n";
+    }
+
+    {
+        // Synthetic envelope with a three-byte blob and one byte of padding.
+        std::array<uint8_t, 104> body{};
+        body[0] = 72;
+        assert(hasD10KeyStoreStateRequestLayout(body.data(), 100));
+        body[96] = 3;
+        assert(hasD10KeyStoreStateRequestLayout(body.data(), body.size()));
+        assert(!hasD10KeyStoreStateRequestLayout(body.data(), 103)); // Missing padding.
+        body[96] = 5;
+        assert(!hasD10KeyStoreStateRequestLayout(body.data(), body.size())); // Oversize blob.
+        body[99] = 0xff;
+        assert(!hasD10KeyStoreStateRequestLayout(body.data(), body.size()));
+        body[99] = 0;
+        body[96] = 0;
+        body[76] = 1;
+        assert(!hasD10KeyStoreStateRequestLayout(body.data(), 100)); // Request result must be zero.
+        body[76] = 0;
+        body[0] = 73;
+        assert(!hasD10KeyStoreStateRequestLayout(body.data(), 100)); // Wrong context size.
+        assert(!hasD10KeyStoreStateRequestLayout(body.data(), 99)); // Truncated metadata.
     }
 
     // Part Z: I2C SMSTA is write-1-to-clear; echoing the driver's clear mask back panicked
