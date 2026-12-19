@@ -48,7 +48,17 @@
 
 <!-- coderabbit-ai-generated-section:v1:9c1767901a24a3e5fb8ed717db285db6b4fa2bca8628712d02f16181a6cf25c0 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:dff2d2139542926731dae4bdbadeb0f3df179e1864f0eaa7304a118e37b3ff7f -->
+
 # SEP progress
+
+## Two migrated cold boots (43508f8, temporary entry trace)
+
+Native verifier passed. Reconstructed pre-fix volume: d2c012d74eea0c0bb08eed21d5a2244e5dad80850e01663c155670ec6eeb27f5 before migration and after each boot. Original prior sandbox disk unavailable. Both reached DONE MKB_INIT, logd main, no observed SIGTRAP or unmapped MMIO. Guest reported ENOENT binding the system logger socket. The 180 s test ended before SpringBoard entry; the extended boot (420 s limit, 415 s internal) matched main after 268 s. Guest clock differs from host UART timestamps.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## 15G77 startup: evidence before hardware changes
 
