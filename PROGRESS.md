@@ -20,7 +20,21 @@
 
 <!-- coderabbit-ai-generated-section:v1:cd416fdd3d35c96fda71bca6330c36e3af0105fd220b7c1a66e9d80699e1d0e6 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:d529a0aa988f039b0d0c50040834dc771bc44235eb8091dbe2c44f432c586f52 -->
+
 # SEP progress
+
+## Phase 5: Specify missing reference evidence for AppleKeyStore
+
+- Done / Verified: Recorded capture plan in docs/sep_reference.md. No next opcode appeared.
+- Blocked / UNVERIFIED: Service state, crypto, reply values, errors and snapshot identity UNVERIFIED. No working reference SEP here.
+- In progress / Next steps: Stop pending labeled disposable exchanges and service contract. Phase hashes reference the latest parent to avoid self-reference.
+- Latest commit entering phase: baf136bb7931b9bdf7dba83d51111dddfacbdab4
+
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Phase 4: Exercise SKS framing and reproduce MKB_INIT on 15G77
 
