@@ -39,7 +39,17 @@ The table at 0x151038 has 0x24-byte entries. These are SKS selectors, **not** a 
 
 ### Wire fields
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:753642ec7fd9f0125b1c1057e5c4a49614dce268e35cc56cdd33f02954c8dc1b -->
+
 Little endian. The context reader (0x120344–0x1203c6) consumes u32 N then N bytes padded to four, rejecting rounding overflow and truncation. It copies at most 72. R = 4 + roundUp4(N). The writer reserves 76 (0x1202c0) and emits N=72 (0x12032c). This resolves the size question in [the AP notes](sep_reply_semantics.md).
+
+## Phase 4: emulator comparison
+
+The former checkKeyStoreLayout required N=72. That matches the AP writer but differs from SKS framing. The diagnostic now locates R dynamically and retains the zero-result, exact-length and padding checks. For N=72 the original 100/92/100 byte minima still apply. A length-valid frame is not proof of authentication. The no-reply path remains in place pending the service and context evidence above.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 - At R: u32 result, zero for the normal request/success paths. Selectors 1 and 4 then encode u64, u32, u32, u32 byte count and padded bytes (0xfe71e/734/74a/766 and 0xfedb2/dc8/dde/dfa). Minimum size R+24. Selector 3 has u64 then counted padded bytes (0xfeb94, 0xfebb0), minimum R+16.
 - Successful 1 and 3 replies: u32 at R+4 (0xfe77a, 0xfebc4), total 84. Successful 4: u32 at R+4 and u64 at R+8 (0xfee0e, 0xfee24), total 92. These are logical fields before any context transformation. At 0xfee62 the decoder checks exact consumption.
