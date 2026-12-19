@@ -1,6 +1,6 @@
 <!-- coderabbit-ai-generated:v1 -->
 
-<!-- coderabbit-ai-generated-section:v1:6394e584ba3cfb751bf94427dbb57ee5f0863f7c115a7b5269dade7b051b0dd7 -->
+<!-- coderabbit-ai-generated-section:v1:1cd005f755623e8203b89e9dfb236271a66c64babcb67796d2e890683335c896 -->
 
 # D10AP SEP firmware — iOS 11.4.1 (15G77)
 
@@ -157,5 +157,29 @@ The assigned baseline `1812a0c` contains the private virtual key file but no cre
 | Guest storage | `core-vm/src/d10ap_machine.cpp:1885` opens the IPSW image read only. The generated data partition starts with the empty seed at `2254`. Writes go to the in-memory block map at `2418–2432`, which stop and storage initialization clear at `788` and `1875`. A host marker would survive a cold start that loses these blocks. |
 
 A one-time hook needs a successful backend create/save path and a durable guest data volume. It must commit completion after the bag file is durable and the matching virtual key identity and required volume mapping have been verified. On restart, an existing bag should be validated and reconciled before attempting creation again; a partial write or mismatched identity cannot be accepted as completion. No completion marker or change to the state reply was added without these prerequisites.
+
+## Restore provisioning phase 3: 180-second baseline
+
+Built the documented native OpenSSL/trace runner with a scratch copy of `core-vm/tests/d10ap_boot.cpp` changing its internal observation window to 175 seconds. Ran `timeout 180 /tmp/sep/d10ap_boot_175 /tmp/sep/guest` with the same 15G77 overlay. Exit 0 (`running=1 instructions=8043061248 framebufferWrites=39493347`) means CPU liveness only. The AP consumed the state error at host +64.129 s. The system bag load still failed before deserialization, and keybagd reached the reboot call 1.385 s after the reply. There was no later UART progress, no create/save/load success and no SpringBoard. This was an unprovisioned baseline; no successful provisioning check was possible. The earlier trace-enabled native suite pass applies because the VM and unit-test sources did not change.
+
+Last 15 UART lines:
+
+```text
+[06:55:31.145] [SEP_CTRL] registered target=0x12 opcode=0x04
+[06:55:31.146] [SEP_CTRL] Security mode query: virtual SEP, no hardware capabilities
+[06:55:31.148] [SEP_CTRL] registered target=0x12 opcode=0x02
+[06:55:31.233] [SEP_CTRL] registered target=0x12 opcode=0x05
+[06:55:31.234] [SEP_CTRL] registered target=0x12 opcode=0x03
+[06:55:31.236] [SEP_CTRL] KeyStore selector=0x04 sequence=0x01 status=-3
+[06:55:31.236] [SEP_RX] AP consumed state reply sequence=1 status=-3
+[06:55:31.262] [MKB_INIT] method 14 result=0xe00002f0
+[06:55:31.347] [MKB_INIT] keybagd+0x24cc8
+[06:55:32.303] [MKB_INIT] keybagd+0x24d08
+[06:55:32.621] [MKB_INIT] keybagd+0x24590
+[06:55:34.641] [UNMAPPED_MMIO_RD] pa=0x600014110 sz=8 pc=0xfffffff0069c1120
+[06:55:34.641] [UNMAPPED_MMIO_RD] pa=0x600014108 sz=8 pc=0xfffffff0069c1130
+[06:55:34.642] [UNMAPPED_MMIO_WR] pa=0x600014104 sz=4 val=0x3 pc=0xfffffff0069c0fe0
+[06:55:34.642] [UNMAPPED_MMIO_WR] pa=0x600014100 sz=4 val=0x3 pc=0xfffffff0069c0fe4
+```
 
 <!-- /coderabbit-ai-generated:v1 -->
