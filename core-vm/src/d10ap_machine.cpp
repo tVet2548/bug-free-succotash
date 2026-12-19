@@ -9132,10 +9132,8 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
                         bool isCmp = false;
                         if (u == 0U && opcode == 0x18U) r = (b23 == 0U) ? fpMaxNumIeee(a, b) : fpMinNumIeee(a, b); // FMAXNM / FMINNM
                         else if (u == 1U && b23 == 1U && opcode == 0x1AU) r = std::fabs(a - b); // FABD
-                        else if (u == 0U && b23 == 0U && opcode == 0x1BU) r = a + b;      // FADD
-                        else if (u == 0U && b23 == 1U && opcode == 0x1BU) r = a - b; // FSUB
-                        else if (u == 1U && b23 == 1U && opcode == 0x1BU) r = a * b; // FMUL
-                        else if (u == 1U && b23 == 0U && opcode == 0x1BU) r = fpMulX(a, b); // FMULX
+                        else if (u == 0U && opcode == 0x1AU) r = b23 ? a - b : a + b; // FSUB / FADD
+                        else if (b23 == 0U && opcode == 0x1BU) r = u ? a * b : fpMulX(a, b); // FMUL / FMULX
                         else if (u == 1U && b23 == 0U && opcode == 0x1FU) r = a / b; // FDIV
                         else if (u == 0U && b23 == 0U && opcode == 0x1FU) r = 2.0 - fpMulX(a, b); // FRECPS
                         else if (u == 0U && b23 == 1U && opcode == 0x1FU) r = (3.0 - fpMulX(a, b)) * 0.5; // FRSQRTS

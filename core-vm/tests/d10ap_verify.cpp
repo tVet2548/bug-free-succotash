@@ -1899,6 +1899,16 @@ int main() {
 
         // 4) Scalar Pairwise FADDP D0, V5.2D & Scalar Indexed FMLA D0, D1, V5.D[1] & FP16 FCVT
         markStage('4');
+        // 15G77 guest halt: FSUB with destination aliasing its first source.
+        emitMov64(code, 0U, 0x4080000040400000ULL); // 4, 3
+        emitMov64(code, 1U, 0x3f80000040000000ULL); // 1, 2
+        code.push_back(0x9E670011U); // FMOV D17, X0
+        code.push_back(0x9E670020U); // FMOV D0, X1
+        code.push_back(0x4EA0D631U); // FSUB V17.4S, V17.4S, V0.4S
+        code.push_back(0x9E660222U); // FMOV X2, D17
+        emitMov64(code, 3U, 0x404000003f800000ULL); // 3, 1
+        code.push_back(0xEB03005FU);
+        pushFail();
         emitMov64(code, 0U, 0x3FF8000000000000ULL); // 1.5
         emitMov64(code, 1U, 0x4004000000000000ULL); // 2.5
         code.push_back(0x9E670005U); // FMOV D5, X0
