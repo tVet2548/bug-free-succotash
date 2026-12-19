@@ -20,6 +20,7 @@ inline KeyStoreLayout checkKeyStoreLayout(uint8_t selector, const uint8_t* data,
     size_t fieldsBeforeLength;
     switch (selector) {
         case 1: // create (0x6962394)
+        case 0x0d: // select special bag
         case 4: // state (0x69629e4)
             fieldsBeforeLength = 20; // result, u64, two u32
             break;
@@ -27,6 +28,7 @@ inline KeyStoreLayout checkKeyStoreLayout(uint8_t selector, const uint8_t* data,
         case 0x1b: // caller cleanup: result and u64 only
             fieldsBeforeLength = 8;
             break;
+        case 5: // unload temporary handle
         case 2: // save: fixed-width handle instead of a counted blob
         case 0x0c: // load D-key: result, caller, counted wrap
         case 0x2a: // set_env (0x6967e00): result, u64, counted environment
@@ -52,7 +54,7 @@ inline KeyStoreLayout checkKeyStoreLayout(uint8_t selector, const uint8_t* data,
     if (contextBytes > 0x1c && (data[4 + 0x1c] & 1)) return KeyStoreLayout::Unknown;
     if (le32(data + resultOffset) != 0) return KeyStoreLayout::Invalid;
     if (selector == 0x0b || selector == 0x1b) return size == resultOffset + 12 ? KeyStoreLayout::Valid : KeyStoreLayout::Invalid;
-    if (selector == 2) return size == resultOffset + 16 ? KeyStoreLayout::Valid : KeyStoreLayout::Invalid;
+    if (selector == 2 || selector == 5) return size == resultOffset + 16 ? KeyStoreLayout::Valid : KeyStoreLayout::Invalid;
     const size_t blobLengthOffset = resultOffset + fieldsBeforeLength;
     const size_t blobOffset = blobLengthOffset + 4;
     const size_t available = size - blobOffset;
@@ -118,6 +120,16 @@ inline int keyStoreRequestError(uint8_t selector, const uint8_t* data, size_t si
         for (size_t i = 100; i < size; ++i)
             if (data[i]) return 0;
         if (!bag->setEnvironment(mode)) return 0;
+        bytes = 80;
+    } else if (selector == 0x0d) {
+        // Only the passcode-free system selection (SEPOS 0x1004a0).
+        if (size != 100 || word(data+92) != VirtualSystemBag::system) return 0;
+        if (!bag->selectSystem(handle, caller)) return -1; // 0x10f126 -> 0x10f10e
+        bytes = 80;
+    } else if (selector == 5) {
+        if (handle != VirtualSystemBag::temporary) return 0;
+        // SEPOS 0x10f372–b4: no matching owner is a no-op.
+        if (bag->hasHandle(handle, caller)) bag->releaseCaller(caller);
         bytes = 80;
     } else if (selector == 0x1b) {
         bag->releaseCaller(caller);

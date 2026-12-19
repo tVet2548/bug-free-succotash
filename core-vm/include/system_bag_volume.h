@@ -2,6 +2,7 @@
 #ifdef IOSVM_SEP_OPENSSL
 #include "virtual_system_bag.h"
 #include "restore_volume.h"
+#include "system_bag_envelope.h"
 
 namespace iosvm::bag_volume {
 // Offline initialization of the exact, single-leaf HFS+ seed only.
@@ -25,7 +26,8 @@ inline size_t name(uint8_t* p, const char* text) {
     return 2+2*n;
 }
 
-inline bool install(int fd, const VirtualSystemBag::Plist& plist) {
+template<size_t N>
+inline bool install(int fd, const std::array<uint8_t,N>& plist) {
     uint8_t leaf[node]{};
     if (pread(fd, leaf, node, catalog+node) != node || get(leaf+10,2) != 6 ||
         get(leaf+node-10,2) != 710 || get(leaf+node-14,2) != 800) return false;
@@ -115,7 +117,8 @@ inline bool install(int fd, const VirtualSystemBag::Plist& plist) {
 }
 // Resolve the file record again on cold boot. Fail closed if a catalog
 // split, relocation or replacement makes the seed layout unrecognizable.
-inline bool reload(int fd, VirtualSystemBag& bag, const VirtualSepKey& key) {
+inline bool reload(int fd, VirtualSystemBag& bag, const VirtualSepKey& key, const std::vector<uint8_t>* sector = nullptr,
+                   off_t* legacySizeOffset = nullptr) {
     // The guest can split the seed catalog. Walk its live leaf chain,
     // bounded by the original contiguous catalog extent (no overflow extents).
     uint8_t header[40];
@@ -144,9 +147,18 @@ inline bool reload(int fd, VirtualSystemBag& bag, const VirtualSepKey& key) {
             auto* record = leaf+pos+32;
             VirtualSystemBag::Plist plist{};
             if (get(record,2)!=2 || get(record+8)!=19 || get(record+88)!=0 ||
-                get(record+92)!=plist.size() || get(record+104)!=block ||
+                get(record+104)!=block ||
                 get(record+108)!=1) return false;
-            return pread(fd,plist.data(),plist.size(),block*4096)==ssize_t(plist.size()) &&
+            if (sector) {
+                Envelope envelope{};
+                WipeInfo info{};
+                return get(record+92)==envelope.size() &&
+                    pread(fd,envelope.data(),envelope.size(),block*4096)==ssize_t(envelope.size()) &&
+                    findWipeInfo(*sector,info) && unseal(info,envelope,plist) && bag.restore(key,plist);
+            }
+            if (legacySizeOffset)
+                *legacySizeOffset = catalog + index*node + pos + 32 + 92;
+            return get(record+92)==plist.size() && pread(fd,plist.data(),plist.size(),block*4096)==ssize_t(plist.size()) &&
                    bag.restore(key,plist);
         }
         prev = index;

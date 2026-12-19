@@ -301,7 +301,32 @@ At 4a15179 volume reload authenticates the file but also exposes handle 0. That 
 
 In the restore ramdisk MobileKeyBag symbol table, _aks_stash_load at 0x1a1d4 passes zero flags to __aks_stash_load at 0x1a1e0. The latter builds two scalars (0x1a218–1c) and calls decimal method 34 at 0x1a230–4c. _aks_stash_verify (0x1a2b0) also uses this helper. AP 0x695a418–43c passes a Boolean derived from scalar 1 as w3, saved in w20 at 0x6955398. Thus the zero-flag path propagates the missing locker error at 0x6955408; a present locker goes through 0x6955434 and the zero-flag path can remove it at 0x695546c. Kernel strings at file 0x96c09e and 0x96c0f7 identify init_s_key and save failure.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:8a1e3e44895155c80124460b3b04cadbfc43a186d8bf5e1f28ad6abe2ba219d5 -->
+
 SEPOS slot 0x151308 (SKS 0x14) points to wrapper 0x1015be calling service 0x10bf8c at 0x101606. The AP owns the locker tag; no matching literal Skey string was found in the decrypted firmware. The restore executable imports MKBDeviceObliterateClassDKey, MKBKeyBagCreateSystem and MKBSetLogFunction (0x92ea5–0x92eda). Its 0x1d500 → 0x1d5a8 → 0x1d5d4 sequence above has no observed stash-create step. No basis to provision a stash or infer an escrow format from the tag.
+
+### Cold selection and secure file envelope
+
+The first diagnostic boot with an unselected handle failed before SKS 3: keybagd logged “systembag.kb missing wipeID”, kb_load, and reboot. The 144-byte VM plist described above is the **inner** object. Returning method 14 success previously hid the file validation step.
+
+* Restore MobileKeyBag 0x20b0–c4 supplies 0x42414731 (BAG1) to KBSaveKeyBag. The secure path generates 32 and 16 random bytes at 0x1978–98. 0x19dc–1a04 serializes the dictionary and invokes CCCryptorCreate with encrypt, AES, PKCS7, 32-byte key and IV. 0x1aa8–1b2c creates the outer dictionary. 0x1bb4–1c10 stores 52 bytes: little-endian ID, IV and key, via _loadBlastableBytes' write counterpart (method 6 at 0x1034).
+* _validateSecureFile (0x4424) checks _MKBWIPEID, _MKBIV and _MKBPAYLOAD (strings 0x24c9f/0x24cbc/0x24cd1). 0x4500–457c reads the locker (method 5 at 0x1168), compares ID and IV and extracts the key. 0x4208–4220 sets up decryption. The VM stores the 160-byte encrypted inner object in a canonical 271-byte outer plist. The nested VSB1 authentication and virtual identity remain required.
+* AppleEffaceableStorage AP 0x657d238–44 builds a 0x4c6b marker, 16-bit length and 32-bit tag. 0x657d370–3a8 serializes the eight-byte header then the value. 0x657cea4–c8 checks marker, tag and length. The four-copy and CRC rules above apply.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:26d4cc04e6d5eec4ab643ee23788e028b8cad674b51537d6fbc10a6c021726a6 -->
+
+* SKS 3 slot 0x1510a4 wrapper 0xfec42 returns a temporary handle (AP 0x695d8d4–ec). SKS 13 slot 0x15120c, codec 0x1002bc, wrapper 0x10046a: caller, positive handle, special index, counted bytes (0x1004a0–b2). The service checks the handle and index at 0x10f0cc–de. Only index zero and empty passcode are modeled. Method 4 at AP 0x695985c calls 0x6955090 → SKS 5 at 0x695da74. Slot 0x1510ec, wrapper 0xff0ba passes caller and handle at 0xff0f0–fa. Neither selector returns a handle (codecs 0x10040c–20 and 0xff05c–70). The VM releases only the calling owner's temporary handle.
+
+The special-bag lookup failure at 0x10f120–126 maps to −1 at 0x10f10e. Unload checks handle and caller at 0x10f372–0x10f3a6, skips unrelated entries, and returns zero after traversal (0x10f3b4). A different caller cannot remove the temporary handle.
+
+**Upgrading a legacy VM:** Stop the VM. Older 144-byte files do not contain a wipe envelope; normal startup rejects these instead of replacing them. Build `g++ -std=c++17 -DIOSVM_SEP_OPENSSL -Icore-vm/include tools/migrate_system_bag.cpp -lcrypto -o /tmp/migrate` and run `/tmp/migrate OLD_SEP_STATE NEW_SEP_STATE` with a new directory on a private filesystem. Only use the new directory as sep-state after exit 0. The tool copies the VM key and Data image, preserves previous locker records and wraps the authenticated inner plist. It requires the VM's known fixed extent, valid CRCs and sufficient free space in every copy. Keep the original as a backup.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 

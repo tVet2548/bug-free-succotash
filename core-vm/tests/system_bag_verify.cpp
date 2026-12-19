@@ -73,6 +73,22 @@ int main() {
     VirtualSystemBag::Blob original{};
     assert(bag.save(VirtualSystemBag::system, original) && original == blob);
     auto plist = bag.encode(blob);
+    // A changed IV, corrupt sector or tampered nested bag must fail closed.
+    std::vector<uint8_t> formatted(4096);
+    bag_volume::WipeInfo info{}, found{};
+    bag_volume::Envelope outer{};
+    VirtualSystemBag::Plist inner{};
+    assert(bag_volume::seedWipeInfo(formatted, info));
+    assert(!bag_volume::seedWipeInfo(formatted, found));
+    assert(bag_volume::seal(info, plist, outer));
+    formatted[80] ^= 1;
+    assert(bag_volume::findWipeInfo(formatted, found) && info == found);
+    assert(bag_volume::unseal(found, outer, inner) && inner == plist);
+    outer[48] ^= 1;
+    assert(!bag_volume::unseal(found, outer, inner));
+    for (size_t i=1024; i<formatted.size(); i+=1024) formatted[i+80] ^= 1;
+    assert(!bag_volume::findWipeInfo(formatted, found));
+
     // Reopen the actual seeded disk with a fresh key store. Losing the
     // binding key or damaging the saved blob must not call init again.
     char path[] = "/tmp/bag-XXXXXX";
@@ -135,8 +151,25 @@ int main() {
     plist[60] ^= 1;
     assert(!loaded.restore(key, plist));
     bag.reset();
-    packet[89] = 0;
+    // Cold disk authentication is not a guest system-handle selection.
+    assert(bag.restore(key, VirtualSystemBag::encode(blob)));
+    std::memset(packet+88, 0, sizeof(packet)-88);
+    std::memset(packet+92, 255, 4);
+    assert(call(4, 100) == -3);
     packet[88] = 64;
     std::memcpy(packet+92, blob.data(), blob.size());
-    assert(call(3,156) == 0 && length == 84);
+    assert(call(3,156) == 0 && length == 84 && reply[80] == 1);
+    std::memset(packet+88, 0, sizeof(packet)-88);
+    packet[88] = 1;
+    packet[80] = 2;
+    assert(call(0x0d, 100) == -1 && !length);
+    assert(call(5, 92) == 0 && length == 80 && bag.hasHandle(1, 1));
+    packet[80] = 1;
+    assert(call(0x0d, 96) == -13 && !length);
+    assert(call(0x0d, 100) == 0 && length == 80);
+    assert(call(5, 92) == 0 && length == 80);
+    assert(!bag.hasHandle(1, 1));
+    packet[88] = 0;
+    std::memset(packet+92, 255, 4);
+    assert(call(4, 100) == 0 && length == 92);
 }

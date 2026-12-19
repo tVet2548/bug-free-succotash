@@ -23,7 +23,7 @@ public:
     void reset() {
         OPENSSL_cleanse(dKey_.data(), dKey_.size());
         dKeyLoaded_ = false;
-        active_ = false; owner_ = 0; blob_ = {}; environmentMode_ = 0;
+        active_ = selected_ = false; owner_ = 0; blob_ = {}; environmentMode_ = 0;
     }
 
     // SKS 0x110652: generate a new volatile D-key, export only its wrap.
@@ -57,8 +57,13 @@ public:
     uint32_t environmentMode() const { return environmentMode_; }
 
     bool hasHandle(uint32_t handle, uint64_t caller) const {
-        return active_ && (handle == system ||
+        return active_ && ((handle == system && selected_) ||
             (handle == temporary && caller != 0 && caller == owner_));
+    }
+    bool selectSystem(uint32_t handle, uint64_t caller) {
+        if (handle != temporary || !hasHandle(handle, caller)) return false;
+        selected_ = true;
+        return true;
     }
     void releaseCaller(uint64_t caller) {
         if (owner_ == caller) owner_ = 0;
@@ -76,7 +81,7 @@ public:
         if (!ok) return false;
         blob_ = candidate;
         owner_ = caller;
-        active_ = true;
+        active_ = selected_ = true;
         return true;
     }
 
@@ -152,6 +157,7 @@ private:
 
     uint32_t environmentMode_ = 0;
     bool active_ = false;
+    bool selected_ = false;
     Blob blob_{};
 
     static bool crypt(bool encrypt, const VirtualSepKey& key, Blob& b, uint8_t* secret) {

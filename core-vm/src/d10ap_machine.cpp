@@ -1886,15 +1886,21 @@ bool D10ApMachine::openDataVolume(bool allowCreate) {
     bool created = false;
     const bool ready = dataVolume_.open(dir, allowCreate, [&](int fd) {
         VirtualSystemBag::Blob blob{};
-        if (!systemBag_.create(sepKey_) || !systemBag_.save(VirtualSystemBag::temporary, blob) ||
-            !bag_volume::install(fd, VirtualSystemBag::encode(blob))) return false;
+        bag_volume::Envelope envelope{};
+        bag_volume::WipeInfo info{};
+        auto& sector = auxNs_[6];
+        if (!dataVolume_.loadLocker(sector, true) ||
+            !bag_volume::seedWipeInfo(sector, info) ||
+            !systemBag_.create(sepKey_) || !systemBag_.save(VirtualSystemBag::temporary, blob) ||
+            !bag_volume::seal(info, VirtualSystemBag::encode(blob), envelope) ||
+            !bag_volume::install(fd, envelope) || !dataVolume_.saveLocker(sector.data(), sector.size())) return false;
         systemBag_.reset();
         created = true;
-        return bag_volume::reload(fd, systemBag_, sepKey_);
+        return dataVolume_.loadLocker(auxNs_[6], false) && bag_volume::reload(fd, systemBag_, sepKey_, &auxNs_[6]);
     }, [&](int fd) {
-        return bag_volume::reload(fd, systemBag_, sepKey_);
+        return dataVolume_.loadLocker(auxNs_[6], false) && bag_volume::reload(fd, systemBag_, sepKey_, &auxNs_[6]);
     });
-    if (!ready || !dataVolume_.loadLocker(auxNs_[6], allowCreate)) return false;
+    if (!ready) return false;
     DualLogger::instance().log(LogStream::UartKernel, created ?
         "[DATA] Provisioned and verified system bag" : "[DATA] Loaded existing system bag");
     return true;
