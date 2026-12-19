@@ -32,7 +32,19 @@ The guest logs IOMobileFramebuffer::start, AppleMobileADBE0 and AGXk startup. Th
 
 At +340 s SpringBoard entered main; no backboardd entry matched by +475 s. At +470 s PID 98 com.apple.datami reached SKS 11, followed by AppleEffaceableStorage 0x657c930, then AP 0x6957d60 with w0=0xe00002e5 and the same panic as the first run. Both sets of 31 samples matched the baseline. This is a proven guest halt but not proof it caused the earlier absence of backboardd. See [locker evidence](sep_real_firmware.md).
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:927c37edb2ae68ff7f6b94839ee59e0e1b35e52b510317a6355ef0d28fc2a28b -->
+
 ### Live launch wait (second post-fix cold boot)
+
+#### 4461387 writer replay
+
+Temporary probes around the three noteFramebufferWrite call sites sampled every 65,536 stores and the first store after the previous 501,680-write baseline. At 09:58:23.243 XNU 0x71ded40 wrote offset 0x50000000. At 10:02:44.482 (+261 s), count 501680, WirelessRadioMan PID 37 was current at AP 0x6c053b8 (str x24,[x0],#8), offset 0x50028000. At 10:02:44.488 the same context wrote 0x50028068 at 0x6bffe8c (str x12,[x19,#0x60]). Wifivelocityd PID 34 at XNU 0x70d9e58 and notifyd PID 82 at 0x70d9e68 executed paired stores into offsets 0x501fa178 and 0x50232e48. User PCs including 0x183806db4 also wrote within the range. These are sampled current contexts, not evidence that those services requested presentation. The old 40-write disp0 log cap cannot rule out later register writes.
+
+The earlier baseline's four strikes (09:48:21, 09:49:41, 09:51:01, 09:52:21) were each followed by no backboardd main signature through the next strike or shutdown. The 0x695bb38 return probe never fired. This establishes a stalled request, not the identity of the thread servicing the xpcproxy RPC.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 The 15G77 kernel trace shows xpcproxy PID 59 at +102 s issuing syscall 244 for /usr/libexec/backboardd at +109 s. No failed return to its calling PC was seen. The kernel and user ASIDs differ, but the TTBR0 root 0x80e53b540 matches. SpringBoard PID 54 separately reached its main signature at +253 s.
 
