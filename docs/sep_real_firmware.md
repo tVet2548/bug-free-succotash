@@ -1,6 +1,6 @@
 <!-- coderabbit-ai-generated:v1 -->
 
-<!-- coderabbit-ai-generated-section:v1:aa5be4339d264c5adb047110f20dd8304518efef1829354383d02b1a9b6dab3f -->
+<!-- coderabbit-ai-generated-section:v1:6394e584ba3cfb751bf94427dbb57ee5f0863f7c115a7b5269dade7b051b0dd7 -->
 
 # D10AP SEP firmware — iOS 11.4.1 (15G77)
 
@@ -145,5 +145,17 @@ These are 15G77 restore ramdisk file offsets, except for the stated SEPOS and AP
 | Continue restore | `restored_external+0x1d5c4–0x1d5d4` calls the filesystem bootstrap routine for `/mnt2` and checks its return. |
 
 The create call is explicitly passcode free and the successful save produces the bag file expected at normal boot. The helper does not explicitly call an unlock operation and unloads its temporary handle. This sequence does not prove an unlocked or “been unlocked” flag after a cold boot, or promise that normal boot's first state query succeeds before the saved bag is loaded.
+
+## Restore provisioning phase 2: integration prerequisites
+
+The assigned baseline `1812a0c` contains the private virtual key file but no create/save service to invoke. The configured remote branch history did not reveal another implementation. The branch's code distinguishes these pieces:
+
+| Component | What exists |
+|---|---|
+| Host key | `initSepKey` in `core-vm/src/d10ap_machine.cpp:4362` loads or creates `sep-state/sep-key-v1.bin` using `virtual_sep_key.h`. This is key material, not a system bag or a passed restore check. |
+| SKS service | `core-vm/include/d10ap_sep_keystore.h:56` validates framing and returns errors. Zero means unsupported. The VM call site at `core-vm/src/d10ap_machine.cpp:4919` only queues an error; selector 2 has no implemented save path. No bag registry, create/save success handlers or provisioning state file are available to reuse. |
+| Guest storage | `core-vm/src/d10ap_machine.cpp:1885` opens the IPSW image read only. The generated data partition starts with the empty seed at `2254`. Writes go to the in-memory block map at `2418–2432`, which stop and storage initialization clear at `788` and `1875`. A host marker would survive a cold start that loses these blocks. |
+
+A one-time hook needs a successful backend create/save path and a durable guest data volume. It must commit completion after the bag file is durable and the matching virtual key identity and required volume mapping have been verified. On restart, an existing bag should be validated and reconciled before attempting creation again; a partial write or mismatched identity cannot be accepted as completion. No completion marker or change to the state reply was added without these prerequisites.
 
 <!-- /coderabbit-ai-generated:v1 -->
