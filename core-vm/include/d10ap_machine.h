@@ -1,6 +1,9 @@
 #pragma once
 
 #include "d10ap_sep_rom.h"
+#ifdef IOSVM_TRACE_SEP_READS
+#include "sep_read_trace.h"
+#endif
 #include "paravirt_stubs.h"
 #include "s8000_aes_state.h"
 #include "slirp_net.h"
@@ -460,6 +463,10 @@ private:
     // The SEP ROM mailbox and its AIC line share stateMutex_.
     void syncSepRxIrqLocked();
     D10ApSepRom sepRom_;
+#ifdef IOSVM_TRACE_SEP_READS
+    SepReadTrace sepReadTrace_;
+    void traceSepRead(const uint8_t* address, uint8_t bytes);
+#endif
     uint64_t sepBase_ = 0;
     uint32_t sepRxIrq_ = 0;
     unsigned sepKeyStoreTraceCount_ = 0;

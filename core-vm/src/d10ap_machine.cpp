@@ -652,6 +652,9 @@ bool D10ApMachine::start(const VmBootConfig& cfg) {
         sepRxIrq_ = loadedKernel_.sepRxIrq;
         sepUnsupportedMask_ = 0;
         sepKeyStoreTraceCount_ = 0;
+#ifdef IOSVM_TRACE_SEP_READS
+        sepReadTrace_.reset();
+#endif
         wdtRegs_.regs.fill(0U);
         wdtRegs_.initializedLogged = false;
         wdtRegs_.basePhys = (loadedKernel_.hasWdtNode && loadedKernel_.wdtRegPhys != 0ULL)
@@ -1262,6 +1265,9 @@ SnapshotResult D10ApMachine::loadSnapshot(const std::string& snapshotPath, const
         sepRom_ = hdr.sepRom;
         sepUnsupportedMask_ = 0;
         sepKeyStoreTraceCount_ = 0;
+#ifdef IOSVM_TRACE_SEP_READS
+        sepReadTrace_.reset();
+#endif
         syncSepRxIrqLocked();
         aic_.targetCpu.fill(1U);
         aic_.numExtInts = 256U;
@@ -4612,6 +4618,17 @@ void D10ApMachine::handleUartWrite(uint64_t offset, uint32_t value) {
     }
 }
 
+#ifdef IOSVM_TRACE_SEP_READS
+void D10ApMachine::traceSepRead(const uint8_t* address, uint8_t bytes) {
+    sepReadTrace_.read(static_cast<uint32_t>(address - guestRam_), bytes,
+        [](unsigned offset, unsigned length) {
+            char line[80];
+            std::snprintf(line, sizeof(line), "[SEP_READ] offset=%u bytes=%u", offset, length);
+            DualLogger::instance().log(LogStream::UartKernel, line);
+        });
+}
+#endif
+
 uint64_t D10ApMachine::readPhysicalAtPa(uint64_t paddr, uint8_t sizeBytes, const Arm64VcpuState* cpu) {
     if (paddr >= kGuestDramBase && paddr + sizeBytes <= kGuestDramBase + guestRamSize_) {
         const uint64_t off = paddr - kGuestDramBase;
@@ -4623,6 +4640,11 @@ uint64_t D10ApMachine::readPhysicalAtPa(uint64_t paddr, uint8_t sizeBytes, const
     if (sepBase_ && paddr >= sepBase_ && D10ApSepRom::handles(paddr - sepBase_, sizeBytes)) {
         std::lock_guard<std::mutex> lock(stateMutex_);
         const auto readback = sepRom_.read(paddr - sepBase_, sizeBytes);
+#ifdef IOSVM_TRACE_SEP_READS
+        if (paddr - sepBase_ == D10ApSepRom::kRxLow && readback)
+            sepReadTrace_.reply(sizeBytes == 8 ? readback :
+                readback | (sepRom_.read(D10ApSepRom::kRxHigh, 4) << 32));
+#endif
         syncSepRxIrqLocked();
         return readback;
     }
@@ -4838,6 +4860,14 @@ void D10ApMachine::writePhysicalAtPa(uint64_t paddr, uint64_t value, uint8_t siz
             std::lock_guard<std::mutex> lock(stateMutex_);
             auto result = sepRom_.write(paddr - sepBase_, value, sizeBytes);
             const auto request = sepRom_.lastCommand();
+#ifdef IOSVM_TRACE_SEP_READS
+            if (paddr - sepBase_ == D10ApSepRom::kTxHigh ||
+                (paddr - sepBase_ == D10ApSepRom::kTxLow && sizeBytes == 8)) {
+                D10ApSepRom::KeyStoreHeader tx{};
+                if (sepRom_.decodeKeyStoreHeader(guestRamSize_, tx))
+                    sepReadTrace_.request(tx.sequence, static_cast<uint32_t>(tx.outputOffset));
+            }
+#endif
             const uint64_t stage = sepRom_.stagingOffset();
             // Match the exact IM4P that 15G77 copied to SEPFW. This is a
             // layout fingerprint, not authentication or execution of sepOS.
@@ -5205,6 +5235,9 @@ bool D10ApMachine::readPhysicalChecked(uint64_t addr, uint8_t sizeBytes, Arm64Vc
     if (__builtin_expect(hostPtr != nullptr, 1)) {
         uint64_t val = 0ULL;
         std::memcpy(&val, hostPtr, sizeBytes);
+#ifdef IOSVM_TRACE_SEP_READS
+        if (!isIfetch) traceSepRead(hostPtr, sizeBytes);
+#endif
         outVal = val;
         return true;
     }
@@ -5810,6 +5843,9 @@ __attribute__((always_inline)) inline bool D10ApMachine::fastReadRamChecked(
         if (__builtin_expect(te.epoch == cpu.tlbEpoch && te.vaPage == vaPage && te.hostPtr != nullptr, 1)) {
             uint64_t val = 0ULL;
             std::memcpy(&val, te.hostPtr + (addr & 0xFFFULL), sizeBytes);
+#ifdef IOSVM_TRACE_SEP_READS
+            traceSepRead(te.hostPtr + (addr & 0xFFFULL), sizeBytes);
+#endif
             outVal = val;
             return true;
         }
@@ -6123,6 +6159,9 @@ bool D10ApMachine::executeFastEntry(Arm64VcpuState& cpu, const FastDecodeEntry& 
                         const uint8_t* p = te.hostPtr + (addr & 0xFFFULL);
                         std::memcpy(&v1, p, sizeBytes);
                         std::memcpy(&v2, p + sizeBytes, sizeBytes);
+#ifdef IOSVM_TRACE_SEP_READS
+                        traceSepRead(p, 2 * sizeBytes);
+#endif
                         goto ldp_done;
                     }
                 }

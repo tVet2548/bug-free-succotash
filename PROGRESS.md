@@ -24,7 +24,21 @@
 
 <!-- coderabbit-ai-generated-section:v1:d529a0aa988f039b0d0c50040834dc771bc44235eb8091dbe2c44f432c586f52 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:0d990d09431029b551a2641aef752770399b2485b553683ef50103656bce1d5d -->
+
 # SEP progress
+
+## Reply phase 1: Map client branches and trace bounded SEP output reads
+
+- Done / Verified: See docs/sep_reply_semantics.md and docs/sep_research.md. Trace is host opt-in only.
+- Blocked / UNVERIFIED: No proven missing-bag value, no automatic create branch observed.
+- In progress / Next steps: Reconcile state model with evidence.
+- Latest commit entering phase: 186ae64d3b5127dbec0942fe6675380aa2a937a5
+
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Phase 5: Specify missing reference evidence for AppleKeyStore
 

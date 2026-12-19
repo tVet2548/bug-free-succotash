@@ -1,6 +1,16 @@
 <!-- coderabbit-ai-generated:v1 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:5f66082c6e4bcf8d20239c7961aa7b9dce160bce27ba8219a01d412dbe79642a -->
+
 # Public evidence for D10AP
+
+## Reply follow-up
+
+Rechecked the linked XNU, Security, ccwrap, RFC, Mandt and QEMU sources. [Security lines 52–60](https://github.com/apple-oss-distributions/Security/blob/db15acbe6a7f257a859ad9a3bb86097bfe0679d9/keychain/securityd/SecKeybagSupport.c#L52) uses 0 as the device keybag handle in one build configuration. This is not evidence that a zero handle signals absence. [Apple’s Canadian guide](https://support.apple.com/en-ca/guide/security/sec6483d5760/web) distinguishes user, backup and escrow bags; no 15G77 status mapping found. Original guide URLs returned 429, Wiki URLs 504 and search service 404 on retry. See [client branches](sep_reply_semantics.md).
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 - [Mandt et al., Black Hat 2016](https://www.blackhat.com/docs/us-16/materials/us-16-Mandt-Demystifying-The-Secure-Enclave-Processor.pdf), slides 42–47 and 54: eight-byte mailbox and out-of-line buffers. Historical architecture only.
 - [Apple keybags](https://support.apple.com/en-gb/guide/security/sec6483d5760/web) distinguishes user/device, backup and escrow bags and discusses effaceable storage and replay protection. [Protection classes](https://support.apple.com/guide/security/data-protection-classes-secb010e978a/web) describes class policy. Neither establishes 15G77 initial flags or persistent wire encoding.
