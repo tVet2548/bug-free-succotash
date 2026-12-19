@@ -52,7 +52,21 @@
 
 <!-- coderabbit-ai-generated-section:v1:dff2d2139542926731dae4bdbadeb0f3df179e1864f0eaa7304a118e37b3ff7f -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:4acce875e669469f8d4dc43ba95f544000f92fa9ae81cdb1afe258a31d817175 -->
+
 # SEP progress
+
+## 15G77 set_env and framebuffer check
+
+[Protocol and caller evidence](docs/sep_real_firmware.md): selector 0x2a is AppleSEPKeyStore set_env, observed from com.apple.datamigrator via init_d_key. The virtual backend accepts the clear v1 D10 mode 1 configuration with zero auxiliary fields; its 80-byte reply carries context and result. The runtime setting does not modify the keybag. Focused and native verification passed.
+
+The native 180 s run reached launchd but not the request. The extended native run reached SpringBoard entry at +273 s, answered selector 0x2a at +396 s and proceeded to unsupported selector 0x0b (88 bytes, sequence 8) during D-key locker initialization. No new reboot or unmapped MMIO was observed. Both cold boots loaded the same reconstructed bag; extracted SHA-256 58fefab738a649297e4bfea040a588120f469933404780da03ef13fa82598123. The prior sandbox's volume was unavailable.
+
+[Display path](docs/display_path.md) exists through disp0, framebuffer copy and the Android presenter. The extended headless run showed no active surface change; 31 samples all matched the boot cursor image. Neither guest UI output nor Android presentation was confirmed. Also observed missing /var/run and /var/mobile/Library/Caches on daemon startup. Next identify selector 0x0b and establish its relationship, if any, to the missing display handoff.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Two migrated cold boots (43508f8, temporary entry trace)
 
