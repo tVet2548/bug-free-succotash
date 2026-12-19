@@ -14,7 +14,33 @@
 
 <!-- coderabbit-ai-generated-section:v1:6efc2f94a7e6bb5e8111c5d6e095bae05fa9afad4db8ddefa2bbd0d21d1b047a -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:f36f1ddc4cb297938465a99279fef1f1ba898580c6842946a830cafff709d6e6 -->
+
+## Exec policy attribution on 15G77
+
+The running kernel reports Darwin 17.7.0, xnu-4570.70.24~3/RELEASE_ARM64_T8010. The exact public source tag was unavailable. Addresses here come from that kernelcache (omit 0xfffffff000000000), with the nearby public source below used only for naming.
+
+PID 59: at 11:21:30.119 the callback at 0x618e314 returned 0. After the container RPC returned 0 at 11:22:56.748, the callback at 0x6b0a544 returned 1 (EPERM) at .761. These addresses lie in AppleMobileFileIntegrity and Sandbox respectively: the embedded Mach-O headers at file offsets 0x69cd40 and 0xaf4400 give __TEXT_EXEC ranges [0x618b000,0x6190b50) and [0x6af9000,0x6b0e8d0). The passive probe read x27 and w0 immediately after the indirect call at 0x75cc908. At 0x742dc78 w8 was 1 when stored to image parameters +0x2d4 (label update result from stack +0xac). At .787 XNU created reason 9/8 and sent SIGKILL. This identifies a Sandbox exec credential label update denial. It does not identify an individual profile rule.
+
+### IPSW signature comparison
+
+From 048-19711-075.dmg, APFS usr/libexec, after decmpfs expansion:
+
+| Property | backboardd | logd |
+|---|---:|---:|
+| Bytes | 788032 | 172944 |
+| LC_CODE_SIGNATURE data offset | 0xbe060 | 0x29bb0 |
+| CodeDirectory bytes | 6381 | 1607 |
+| 4096-byte code slots | 191 | 42 |
+| Entitlements blob bytes / keys | 3230 / 38 | 329 / 2 |
+
+Both contain slots 0, 2, 5 and 0x10000, one CodeDirectory v0x20400 with flags 2 (ad hoc), SHA-256 type 2, and an empty eight-byte CMS wrapper. Neither has task_for_pid-allow. Both name their own seatbelt profile. Only backboardd declares com.apple.security.system-container=true. Recomputed code slots and entitlement slot hashes match for both. This establishes internal consistency, not trust-cache membership or the reason for the denial.
+
 ## Container RPC and exit validation
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 The full native boot (480 s timeout, 475 s internal stop) ran 16,089,071,616 instructions. Nine successful RPC returns were followed by nine signal 9 exits. Three display opens and 11 IOSurfaceCreate calls occurred. No backboardd main, SwapBegin, layer submission or SwapEnd was observed. All 31 sampled frames matched the boot image.
 
