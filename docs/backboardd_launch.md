@@ -40,7 +40,23 @@ The 15G77 restore ramdisk's restored_external loads /mnt1/private/var and /mnt2 
 
 Container Manager appends Library/MobileContainerManager (+0x1a0f8), and Library/Caches/com.apple.containermanagerd (+0x19f80) to the same base. The latter requests intermediate directories at +0x19fd0 and stagingDirectory appends Staging to cachesDirectory at +0x1a738–754. The database is not shipped by restore. MCMSQLiteDB calls sqlite3_open_v2 with flags 6 (read/write and create) at +0x3897c–988 and supplies CREATE TABLE IF NOT EXISTS statements at +0x389fc. Before migration the database stat and creation of a sibling migration temp directory returned ENOENT. Restore the parents, leaving managed files and staging to the guest.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:4bf97b4e1d9c23d47ed44c8a2721b824ca15bab033fd849456b4c40f506e82c2 -->
+
+## Migrated Data: protection class failure
+
+On the original volume, mkpath_np at +0x7d74 returned 1 (EPERM) at +0x7d78 (11:58:13.803). After restoring the three stock directories, SQLite opened successfully (+0x3898c, 12:02:44.830); the catalog contained containers.sqlite3, its WAL and SHM, and the Staging parent. No database was supplied by the VM.
+
+On the repeat, thread 0x1b5c1bc20 handled class 12 com.apple.backboardd at 12:11:12.772. The parent existed (17); staging mkpath_np returned 0 at +0x7d78, and opendir returned non-null at +0x7dd8. The top-level helper passes class 0 at +0x31fb8. At +0x7dec/+0x7df0 fcntl(dirfd, 64, 0) returned -1 (+0x7df4), errno 45 at +0x7e08. The diagnostic at +0x7e1c names setclass. Compare Apple XNU [F_SETPROTECTIONCLASS](https://raw.githubusercontent.com/apple-oss-distributions/xnu/xnu-4570.71.2/bsd/sys/fcntl.h) and [ENOTSUP](https://raw.githubusercontent.com/apple-oss-distributions/xnu/xnu-4570.71.2/bsd/sys/errno.h). MKB_INIT independently logged that /private/var does not support Data Protection.
+
+Both +0x31fcc and +0x27f1c saw false. +0x27f3c takes +0x2829c, resulting in staging error 7, now preserved at +0x27854 and nil at +0x18ce4 (12:11:12.875). Investigate the volume format and guest mount requirements for native protection classes. More pre-created directories cannot implement this operation.
+
+Two native runs with timeout 480 shut down normally at 475 and 210 seconds. Nine named requests and two display opens in the long run; neither run observed backboardd main or swap begin/layer/end. All 31 + 14 samples matched the boot logo. The existing systembag.kb SHA-256 remained d8c94bb4a8c6bcd63af3a7378e4a28a502054f4dfc1c4af6dd9b11a76ed77bb9 before migration and after both boots. This probe did not capture signal delivery.
+
 ## Container reply status on 15G77
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
