@@ -1,6 +1,7 @@
 #include "d10ap_machine.h"
 #include "d10ap_sep_keystore.h"
 #include "virtual_sep_key.h"
+#include "system_bag_volume.h"
 #include "dual_logger.h"
 #include "sandbox_ffi.h"
 #include "vm_config.h"
@@ -1878,7 +1879,25 @@ bool D10ApMachine::openDataVolume(bool allowCreate) {
     if (!dataStart_) return true;
     const auto dir = config_.sandboxRoot + "/sep-state";
     if (allowCreate && ::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) return false;
+#ifdef IOSVM_SEP_OPENSSL
+    if (!sepKeyPresent_) return false;
+    bool created = false;
+    const bool ready = dataVolume_.open(dir, allowCreate, [&](int fd) {
+        VirtualSystemBag::Blob blob{};
+        if (!systemBag_.create(sepKey_) || !systemBag_.save(VirtualSystemBag::temporary, blob) ||
+            !bag_volume::install(fd, VirtualSystemBag::encode(blob))) return false;
+        systemBag_.reset();
+        created = true;
+        return bag_volume::reload(fd, systemBag_, sepKey_);
+    }, [&](int fd) {
+        return bag_volume::reload(fd, systemBag_, sepKey_);
+    });
+    if (ready) DualLogger::instance().log(LogStream::UartKernel, created ?
+        "[DATA] Provisioned and verified system bag" : "[DATA] Loaded existing system bag");
+    return ready;
+#else
     return dataVolume_.open(dir, allowCreate, [](int) { return true; }, [](int) { return true; });
+#endif
 }
 
 uint32_t D10ApMachine::openStorageBackingFiles() {
@@ -4394,6 +4413,9 @@ void D10ApMachine::initSepKey(bool allowCreate) {
     sepKeyPresent_ = false;
     if (!sepBase_) return;
     const std::string directory = config_.sandboxRoot + "/sep-state";
+    struct stat existing{};
+    if (dataStart_ && (::lstat((directory + "/data-v1.hfs").c_str(), &existing) == 0 || errno != ENOENT))
+        allowCreate = false;
     const bool directoryReady = !allowCreate || ::mkdir(directory.c_str(), 0700) == 0 || errno == EEXIST;
     sepKeyPresent_ = directoryReady &&
         loadOrCreateVirtualSepKey(directory, sepKey_, "sep-key-v1.bin", allowCreate);
