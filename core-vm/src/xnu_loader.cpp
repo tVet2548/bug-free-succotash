@@ -3326,9 +3326,15 @@ LoadedXnuImage loadXnuKernelIntoGuestRam(
     args.version = 2;
     args.virtBase = minVirt;
     args.physBase = physBase;
-    args.memSize = guestRamSize;
+    if (videoConsole && topOff + 0x4000ULL > guestRamSize - kConsoleReserve) {
+        result.errorMessage = "Insufficient space for video console";
+        return result;
+    }
+    const uint64_t consoleOffset = guestRamSize - kConsoleReserve;
+    // physBase already includes the kernel load offset.
+    args.memSize = videoConsole ? consoleOffset - kernelLoadOffset : guestRamSize;
     args.topOfKernelData = guestPhysBase + topOff + 0x4000ULL;
-    args.video.v_baseAddr = guestPhysBase + 0x50000000ULL;
+    args.video.v_baseAddr = guestPhysBase + (videoConsole ? consoleOffset : 0x50000000ULL);
     args.video.v_display = videoConsole ? 0 : 1;
     args.video.v_rowBytes = kGuestFbWidth * 4ULL;
     args.video.v_width = kGuestFbWidth;
@@ -3338,7 +3344,7 @@ LoadedXnuImage loadXnuKernelIntoGuestRam(
     args.deviceTreeP = dtVirt;
     args.deviceTreeLength = dtLen;
     std::snprintf(args.commandLine, sizeof(args.commandLine), "%s", bootCmdLine.c_str());
-    args.memSizeActual = guestRamSize;
+    args.memSizeActual = args.memSize;
     std::memcpy(guestRam + topOff, &args, sizeof(args));
 
     // Read back directly from Guest RAM to prove exact byte-level placement before CPU0 starts

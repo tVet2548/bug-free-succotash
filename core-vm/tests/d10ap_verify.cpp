@@ -4640,7 +4640,7 @@ int main() {
         // beyond the end of the source file and still has to be readable.
         std::vector<uint32_t> backupCode;
         // A console clear is guest output, not a SpringBoard handoff.
-        emitMov64H(backupCode, 19U, kGuestDramBase + 0x50000000ULL);
+        backupCode.push_back(emitLdrXH(19U, 0U, offsetof(AppleArm64BootArgs, video)));
         backupCode.push_back(emitStrWH(31U, 19U, 0U));
         emitMov64H(backupCode, 19U, kD10ApUart0Base + 0x20U);
         emitMov64H(backupCode, 20U, kD10ApNvmeDiskBase);

@@ -607,6 +607,7 @@ bool D10ApMachine::start(const VmBootConfig& cfg) {
     hostCounterStart_ = monotonicCounterTicks();
     guestCounterStart_ = hostCounterStart_;
     videoConsole_ = apfsRootPartition && cfg.verboseBoot && !cfg.safeMode;
+    if (videoConsole_) fbOffset_.store(guestRamSize_ - kConsoleReserve, std::memory_order_release);
     slowBootEnd_.store(apfsRootPartition ? UINT64_MAX : hostCounterStart_);
     if (apfsRootPartition) {
         DualLogger::instance().log(LogStream::UartKernel,
@@ -743,8 +744,8 @@ bool D10ApMachine::start(const VmBootConfig& cfg) {
         " | Slirp=" + (cfg.hostWifiSlirp ? "10.0.2.15" : "OFF") +
         " | SymbioticStubs=" + std::to_string(stubSummary.stubbedServiceCount));
 
-    // Guest framebuffer @ 0x850000000 begins pure #000000 black (unwritten).
-    // Only real guest ARM64 stores into 0x850000000 may populate pixels.
+    // Guest framebuffer begins pure #000000 black (unwritten).
+    // Only real guest ARM64 stores into the framebuffer may populate pixels.
 
     const uint32_t threads = std::clamp(cfg.vcpuCount, 1U, 4U);
     activeVcpuCount_.store(threads);
@@ -1402,7 +1403,7 @@ void D10ApMachine::noteFramebufferWrite(uint64_t offset) {
         DualLogger::instance().log(LogStream::Metal2Gles, msg);
     }
     // XNU clears the initial scanout and draws a cursor long before userspace.
-    if (videoConsole_ && offset == 0x50000000ULL) return;
+    if (videoConsole_ && (offset == guestRamSize_ - kConsoleReserve || offset == 0x50000000ULL)) return;
     if (!springBoardReady_.load() && !springBoardReady_.exchange(true)) {
         if (slowBootEnd_.load() == UINT64_MAX) slowBootEnd_.store(monotonicCounterTicks());
         watchdog_.setSpringBoardPhase(true);

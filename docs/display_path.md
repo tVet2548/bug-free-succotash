@@ -52,7 +52,17 @@ The earlier baseline's four strikes (09:48:21, 09:49:41, 09:51:01, 09:52:21) wer
 
 XNU boot arguments give v_baseAddr 0x850000000, 750×1334, depth 32, rowBytes 3000. copyGuestFramebuffer reads 3000 bytes per row at the observed 3000 stride, taking little-endian B,G,R,X to R,G,B,255. All sampled late stores retained offset 0x50000000 and pitch 3000. The first RGB change was the next sample (+270); all five remaining captures through +330 differed. A 16 KiB page spans about 5.46 rows; unrelated page use can show up as horizontal bands. The nominal 4,002,000-byte image lies inside the 1.5 GiB RAM advertised by the loader. No evidence for changing channel order or row pitch.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:bed6c7878a2c9feed3ce450f2edcbcde99460bd591cfc16643ca288e04694f60 -->
+
 The host copies the whole surface without accumulating rectangles. The guest must update its backing pixels; the host has no swap-begin/end transaction. fbMutex_ protects the host copy against teardown, not normal guest stores. Tearing is possible, but cannot account for the unrelated stores. maybeDetectDisp0SurfaceLocked infers aligned addresses and stride from register writes; synthetic vblank does not establish a compositor swap. The bounded repair is to exclude the verbose APFS console from allocatable memory. No GPU or synchronization changes are implied.
+
+#### Console reservation
+
+Verbose APFS boots now place the 750×1334 console in the last 4 MiB of the backing allocation, PA 0x85fc00000 for 1.5 GiB. Both boot-argument memory sizes count from physBase, which includes kernelLoadOffset, up to that exclusive limit. The loader rejects overlap with the boot arguments. The synthetic APFS guest reads the video base from x0's boot arguments instead of assuming the previous address. The host still recognizes the former console offset for snapshot watchdog classification. Use a cold boot to get the new memory map.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
