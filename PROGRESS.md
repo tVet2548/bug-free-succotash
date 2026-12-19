@@ -102,7 +102,19 @@
 
 <!-- coderabbit-ai-generated-section:v1:4f0fd1d340fda72a0bc64abb26586e45f2d684d2e60ae6f3b83a6aeeb4675ec2 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:5fb387ab815c34bed5be00bc7fe1d4d85e6dc889b362de69e2207e1eae66d532 -->
+
+## Internal file-key export dependency (6f67861)
+
+[Class and message evidence](docs/sep_real_firmware.md#class-records-and-the-filesystem-key-export-dependency). SKS provisions class records during bag creation. The no-passcode path still uses an additional transform. File classes take an internal service request (tag 0x736b6773, message 0x4e22) on both creation and unwrap. This was identified statically before changing the VM. The 64-byte buffer is a capacity, not proof of a 64-byte response.
+
+Stopped at the unsupported operation. Next establish the service's output contract and how the guest storage path consumes it before changing persisted keys or setting the volume flag. No new boot results.
+
 ## Filesystem key dependency (4b79742)
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 [15G77 selector evidence](docs/sep_real_firmware.md#filesystem-key-requests-on-15g77). Stop before formatting: the assumed existing system-bag class keys are absent. In core-vm/include/virtual_system_bag.h, create (73–86) encrypts one 32-byte secret, load (94–105) authenticates it, and both cleanse the plaintext. There are no class records, class lookup, derivation or per-class availability checks. processDKey (133 onward) instead uses the device identity with a D-key locker label. Using this same key across protection classes would lose their separation.
 
