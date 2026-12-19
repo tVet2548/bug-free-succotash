@@ -1,6 +1,6 @@
 <!-- coderabbit-ai-generated:v1 -->
 
-<!-- coderabbit-ai-generated-section:v1:2126ab5738dbefd3c52c7dca0a8fdecb86ee1a14f090ecfe953c29b4978694df -->
+<!-- coderabbit-ai-generated-section:v1:0edf3185cf1465561a1b416a89349a1ff703d084d67b9b2cccb422bd31760f76 -->
 
 # D10AP SEP firmware — iOS 11.4.1 (15G77)
 
@@ -98,5 +98,37 @@ The 15G77 AP driver returns the signed error at 0x6956be0. Using the [unslid con
 - The restore layout in core-vm/src/d10ap_machine.cpp:2216 adds a 1 GiB HFS+ volume and seeds only metadata at :2254. The empty seed (core-vm/include/hfs_data_seed.h:1) supplies no systembag.kb. This explains why a restored OS image alone cannot demonstrate successful provisioning.
 
 For a bounded trace add -DIOSVM_TRACE_MKB_INIT and -DIOSVM_TRACE_SEP_READS to the OpenSSL runner above. The first matches the 15G77 BL word 0x940027b4 at page offset 0xca0 after the init banner, tracks the same TTBR0 on that vCPU and reports at most 16 events. A missed match or migration can hide events. SEP_RX records the AP reading the low word of the observed error reply.
+
+## Next blocker: system bag provisioning precedes normal boot
+
+Static analysis of the **restore ramdisk**, not an observed guest execution:
+
+- /usr/local/bin/restored_external (SHA-256 583d2bfa6d2a1245f689c352e5009e880bc3bc74b82732f174c9b61dcee6992c) names create_system_key_bag at file 0x5f47e and calls MKBKeyBagCreateSystem(NULL, path) at 0x1d5a0–0x1d5a8. Zero and −4 are handled at 0x1d5ac–0x1d5c4; string 0x5f505 identifies the latter as already present.
+- Ramdisk MobileKeyBag.framework/MobileKeyBag (SHA-256 dba2f3b5799b850cda75ecd66bc5ca41d762f69a4dd3c4dacc3ac745ae672f14) enters at 0x6a84 and branches to 0x68c4. 0x68f8–0x692c builds <path>/keybags/systembag.kb. A successful stat at 0x6938 branches to 0x696c and returns −4 via 0x6984. On the missing-file path with null first argument, 0x694c branches to 0x698c. 0x69a0 calls 0x1b010 → 0x1b020, IOKit method 2 at 0x1b094/0x1b0b0. On success 0x69c0 calls KBSaveSystemBagHandle at 0x1f44, which calls 0x1b4a4 at 0x1fc0 (IOKit method 3, 0x1b51c/0x1b53c). IOKit method numbers are not SKS selectors.
+- The emulator attaches the ramdisk but this normal boot has no demonstrated successful restore transaction. The virtual service implements errors only; a working create/save backend, matching persistent key identity, and a verified restore-created test volume are required to exercise normal load. No fabricated bag or success reply was used.
+
+## Follow-up phase 4: live guest trace
+
+Trace build and d10ap_verify passed. timeout 120 d10ap_boot returned 0 (running=1 instructions=5591003136 framebufferWrites=39410434). CPU liveness is not a successful boot. In host log time the AP consumed the reply immediately; 2 ms later method 14 returned the expected error. The load helper was entered, but neither deserialization nor early setup was observed. After 1.334 s from the reply, keybagd reached the reboot call. The four unmapped accesses follow this call, not the original cause of the load failure. The trace cannot distinguish a missing file from an unreadable file or a missing dictionary value.
+
+Last 15 UART lines:
+
+```text
+[06:48:37.278] [SEP_CTRL] registered target=0x12 opcode=0x04
+[06:48:37.280] [SEP_CTRL] Security mode query: virtual SEP, no hardware capabilities
+[06:48:37.281] [SEP_CTRL] registered target=0x12 opcode=0x02
+[06:48:37.367] [SEP_CTRL] registered target=0x12 opcode=0x05
+[06:48:37.368] [SEP_CTRL] registered target=0x12 opcode=0x03
+[06:48:37.370] [SEP_CTRL] KeyStore selector=0x04 sequence=0x01 status=-3
+[06:48:37.370] [SEP_RX] AP consumed state reply sequence=1 status=-3
+[06:48:37.372] [MKB_INIT] method 14 result=0xe00002f0
+[06:48:37.458] [MKB_INIT] keybagd+0x24cc8
+[06:48:38.376] [MKB_INIT] keybagd+0x24d08
+[06:48:38.704] [MKB_INIT] keybagd+0x24590
+[06:48:40.716] [UNMAPPED_MMIO_RD] pa=0x600014110 sz=8 pc=0xfffffff0069c1120
+[06:48:40.716] [UNMAPPED_MMIO_RD] pa=0x600014108 sz=8 pc=0xfffffff0069c1130
+[06:48:40.716] [UNMAPPED_MMIO_WR] pa=0x600014104 sz=4 val=0x3 pc=0xfffffff0069c0fe0
+[06:48:40.716] [UNMAPPED_MMIO_WR] pa=0x600014100 sz=4 val=0x3 pc=0xfffffff0069c0fe4
+```
 
 <!-- /coderabbit-ai-generated:v1 -->

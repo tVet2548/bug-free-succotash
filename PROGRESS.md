@@ -38,7 +38,19 @@
 
 # SEP progress
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:102e12bef867af71992235a24fd20b66fb19b137adc9421c6ab4764771c7f126 -->
+
+## 15G77 system bag: state miss traced through reboot
+
+- Verified: [firmware and guest evidence](docs/sep_real_firmware.md). Empty SKS registry returns −3 without creation. With OpenSSL and both trace flags, AP consumed the error; keybagd method 14 returned 0xe00002f0. System bag load failed before deserialization. keybagd reached reboot(0).
+- Next: reproduce restore provisioning on a disposable data volume. Restore ramdisk restored_external calls MKBKeyBagCreateSystem. The normal guest expects a previously saved systembag.kb. No evidence of a long retry. Successful creation, persistence, load and SpringBoard remain unverified.
+- Trace implementation: 3db8d65. No APK built.
+
 ## Reply phase 3: Verify read trace bounds and record 15G77 boot
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 - Done / Verified: Trace-enabled regression and synthetic trace test passed. Exact UART in docs/boot_results.md.
 - Blocked / UNVERIFIED: MKB_INIT, selector 4 unsupported; no reply reads. No witnessed success or rejection.
