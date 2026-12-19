@@ -1,6 +1,6 @@
 <!-- coderabbit-ai-generated:v1 -->
 
-<!-- coderabbit-ai-generated-section:v1:b26ff1ec318ba0f78460bd5b47bf336f68abc91b360730888a0e08dcaa6b0df2 -->
+<!-- coderabbit-ai-generated-section:v1:2126ab5738dbefd3c52c7dca0a8fdecb86ee1a14f090ecfe953c29b4978694df -->
 
 # D10AP SEP firmware — iOS 11.4.1 (15G77)
 
@@ -87,5 +87,16 @@ No evidence of SpringBoard or completed storage initialization. The next check i
 15G77 APFS /usr/libexec/keybagd, decompressed SHA-256 `52b9a04c1ff73292f8356b90669623bb368655bf8cf7ae16c2a62a36db10e9a6`. Offsets here are file offsets (add preferred base 0x100000000 before ASLR). The --init string reference is at 0x24980. After printing IN MKB_INIT at 0x24c6c–0x24c7c, main calls 0x2eb70 at 0x24ca0. It invokes IOConnectCallMethod with method 14 at 0x2ebcc–0x2ebe4 and returns its status, not the signed mailbox byte.
 
 There is no sleep or retry edge at 0x24ca4–0x24cb0. Only 0xe00002f0 falls through to load_devicebag; all other returns jump to early boot setup at 0x24e00. The load failure path calls 0x24490, which can reboot/exit at 0x24590/598. The separate sleep at 0x20014 uses one second **before** the query at 0x20068. Nanosleeps at 0x29930, 0x29d48 and 0x2a500 use {0, 5000000} at 0x47790 (5 ms). None establishes a long retry after this initial query. No evidence for a >120 s backoff; the stock runner also stops internally at 115 s. This does not bound kernel or IPC waits.
+
+## Follow-up phase 3: why no create follows
+
+The 15G77 AP driver returns the signed error at 0x6956be0. Using the [unslid convention](sep_0x12.md), 0x695d4b4–0x695d4cc indexes the return table at 0x5e58eb0 with status + 26. Entry 23 (kernelcache.raw file offset 0x96cf0c) maps −3 to **0xe00002f0**, the exact comparison in keybagd.
+
+- The fallthrough logs “Loading System KeyBag” (0x24cb4–0x24cc4; CFString 0x575a8). At 0x24cc8 it calls 0x3fa4, which constructs /private/var/keybags using strings at 0x39a13/18/26 and passes systembag (0x39a2e) to 0x40a4. The format at 0x3a27d is %s/%s.kb. A .writing recovery name is referenced at 0x414c.
+- 0x24cd0 branches to failure on null. Otherwise 0x24ce0 retrieves KeyBagKeys (CFString 0x500a8); only a non-null result at 0x24ce8 reaches 0x24d24. The failure label 0x24cec leads to kb_load at 0x24d00 and 0x24490 at 0x24d08. The latter calls reboot(0) at 0x24590 and exit(71) at 0x24598 if reboot returns.
+- With data, 0x24d44 invokes deserialization (IOKit method 6 at 0x2e100), then 0x24d58 selects the system bag and 0x24d64 releases the temporary handle. Error branches 0x24d4c and 0x24d68 lead to kb_deserialize and kb_set failures. There is no create branch in this decision.
+- The restore layout in core-vm/src/d10ap_machine.cpp:2216 adds a 1 GiB HFS+ volume and seeds only metadata at :2254. The empty seed (core-vm/include/hfs_data_seed.h:1) supplies no systembag.kb. This explains why a restored OS image alone cannot demonstrate successful provisioning.
+
+For a bounded trace add -DIOSVM_TRACE_MKB_INIT and -DIOSVM_TRACE_SEP_READS to the OpenSSL runner above. The first matches the 15G77 BL word 0x940027b4 at page offset 0xca0 after the init banner, tracks the same TTBR0 on that vCPU and reports at most 16 events. A missed match or migration can hide events. SEP_RX records the AP reading the low word of the observed error reply.
 
 <!-- /coderabbit-ai-generated:v1 -->

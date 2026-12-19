@@ -4641,9 +4641,13 @@ uint64_t D10ApMachine::readPhysicalAtPa(uint64_t paddr, uint8_t sizeBytes, const
         std::lock_guard<std::mutex> lock(stateMutex_);
         const auto readback = sepRom_.read(paddr - sepBase_, sizeBytes);
 #ifdef IOSVM_TRACE_SEP_READS
-        if (paddr - sepBase_ == D10ApSepRom::kRxLow && readback)
+        if (paddr - sepBase_ == D10ApSepRom::kRxLow && readback) {
             sepReadTrace_.reply(sizeBytes == 8 ? readback :
                 readback | (sepRom_.read(D10ApSepRom::kRxHigh, 4) << 32));
+            if ((readback & 0xffffffffULL) == 0xfd018412ULL)
+                DualLogger::instance().log(LogStream::UartKernel,
+                    "[SEP_RX] AP consumed state reply sequence=1 status=-3");
+        }
 #endif
         syncSepRxIrqLocked();
         return readback;
@@ -5585,6 +5589,12 @@ void D10ApMachine::runCpuLoop(uint32_t cpuIdx) {
     }
 
     uint64_t localExecuted = 0;
+#ifdef IOSVM_TRACE_MKB_INIT
+    // 15G77 keybagd --init only. Match the state call and track its address
+    // space across the syscall. Never log caller arguments or keybag data.
+    uint64_t mkbBase = 0, mkbAddressSpace = 0;
+    unsigned mkbEvents = 0;
+#endif
     bool watchForUserspace = cpuIdx == 0 && config_.watchdogAutoAbort30s;
     while (running_.load(std::memory_order_relaxed)) {
         if (__builtin_expect(cpu.halted, 0)) {
@@ -5698,6 +5708,33 @@ void D10ApMachine::runCpuLoop(uint32_t cpuIdx) {
                 }
             }
         }
+#ifdef IOSVM_TRACE_MKB_INIT
+        if (cpu.userMode && mkbEvents < 16) {
+            if (!mkbBase && insn == 0x940027b4 && (cpu.pc & 0x3fff) == 0xca0 &&
+                cpu.pc >= 0x100024ca0ULL && enteredMkb_.load()) {
+                mkbBase = cpu.pc - 0x24ca0;
+                mkbAddressSpace = cpu.ttbr0El1;
+            }
+            if (mkbBase && cpu.ttbr0El1 == mkbAddressSpace) {
+                const auto offset = cpu.pc - mkbBase;
+                switch (offset) {
+                    case 0x24ca0: case 0x24ca4: case 0x24cc8: case 0x24d08:
+                    case 0x24d44: case 0x24d58: case 0x24d9c: case 0x24e00:
+                    case 0x24f20: case 0x24590: {
+                        char line[96];
+                        std::snprintf(line, sizeof(line), "[MKB_INIT] keybagd+0x%llx",
+                                      static_cast<unsigned long long>(offset));
+                        if (offset == 0x24ca4)
+                            std::snprintf(line, sizeof(line), "[MKB_INIT] method 14 result=0x%08x",
+                                          static_cast<unsigned>(cpu.x[0]));
+                        DualLogger::instance().log(LogStream::UartKernel, line);
+                        ++mkbEvents;
+                        break;
+                    }
+                }
+            }
+        }
+#endif
         // A successful EL0 fetch marks userspace even before dyld maps
         // its shared cache. Faulting fetches take the exception path above.
         if (__builtin_expect(watchForUserspace && cpu.userMode, 0)) {
