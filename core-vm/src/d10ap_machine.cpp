@@ -9346,7 +9346,7 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
             cpu.vHi[rd] = newHi;
             cpu.pc = nextPc;
             return true;
-        } else if ((size >> 1) == 0U && (opcode == 0x1U || opcode == 0x5U || opcode == 0x9U)) {
+        } else if (size >= 2U && (opcode == 0x1U || opcode == 0x5U || opcode == 0x9U)) {
             const bool validFp = (opcode == 0x9U) || (u == 0U);
             const uint32_t sz = size & 1U;
             if (validFp && !(sz == 1U && (!q || L != 0U))) {
@@ -9362,10 +9362,16 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
                     const uint64_t rawD = readVecElem(rd, eLog, i);
                     const double a = (sz == 1U) ? bitsToDouble(rawA) : static_cast<double>(bitsToFloat(static_cast<uint32_t>(rawA)));
                     const double d = (sz == 1U) ? bitsToDouble(rawD) : static_cast<double>(bitsToFloat(static_cast<uint32_t>(rawD)));
-                    double r = 0.0;
-                    if (opcode == 0x1U) r = d + a * b;
-                    else if (opcode == 0x5U) r = d - a * b;
-                    else r = a * b;
+                    // Arm DDI 0487, FMLA/FMLS (by element), vector single/double:
+                    // round once at lane precision, including when Rd aliases Rm.
+                    auto compute = [&](auto x, auto y, auto acc) {
+                        if (opcode == 0x1U) return std::fma(x, y, acc);
+                        if (opcode == 0x5U) return std::fma(-x, y, acc);
+                        if (u && ((x == 0 && std::isinf(y)) || (y == 0 && std::isinf(x))))
+                            return decltype(x)(std::signbit(x) != std::signbit(y) ? -2 : 2);
+                        return x * y;
+                    };
+                    const double r = sz ? compute(a, b, d) : compute(float(a), float(b), float(d));
                     writeLocalElem(newLo, newHi, eLog, i, (sz == 1U) ? doubleToBits(r) : floatToBits(static_cast<float>(r)));
                 }
                 cpu.vLo[rd] = newLo;

@@ -1899,6 +1899,22 @@ int main() {
 
         // 4) Scalar Pairwise FADDP D0, V5.2D & Scalar Indexed FMLA D0, D1, V5.D[1] & FP16 FCVT
         markStage('4');
+        // Indexed FMLA: 15G77 halt, upper register bank and double precision.
+        auto checkIndexed = [&](uint32_t word, uint64_t n, uint64_t m, uint64_t expected) {
+            emitMov64(code, 0U, n);
+            emitMov64(code, 1U, m);
+            code.push_back(0x9E670005U); // FMOV D5, X0
+            code.push_back(0x9E670007U); // FMOV D7, X0
+            code.push_back(0x9E670026U | ((word >> 16) & 16U)); // D6 or D22
+            code.push_back(word);
+            code.push_back(0x9E6600E2U); // FMOV X2, D7
+            emitMov64(code, 3U, expected);
+            code.push_back(0xEB03005FU);
+            pushFail();
+        };
+        checkIndexed(0x4F8610A7U, 0x400000003F800000ULL, 0x40000000ULL, 0x40C0000040400000ULL); // 4S, S[0]
+        checkIndexed(0x0FB610A7U, 0x400000003F800000ULL, 0x4000000000000000ULL, 0x40C0000040400000ULL); // 2S, S[1]
+        checkIndexed(0x4FC610A7U, 0x3FF0000000000000ULL, 0x4000000000000000ULL, 0x4008000000000000ULL); // 2D, D[0]
         // 15G77 guest halt: FSUB with destination aliasing its first source.
         emitMov64(code, 0U, 0x4080000040400000ULL); // 4, 3
         emitMov64(code, 1U, 0x3f80000040000000ULL); // 1, 2
