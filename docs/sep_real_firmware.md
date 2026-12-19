@@ -1,6 +1,6 @@
 <!-- coderabbit-ai-generated:v1 -->
 
-<!-- coderabbit-ai-generated-section:v1:1cd005f755623e8203b89e9dfb236271a66c64babcb67796d2e890683335c896 -->
+<!-- coderabbit-ai-generated-section:v1:6daad2ab4db016867ac43e232b34e675abd54caaac13a15c575bb2d88422989d -->
 
 # D10AP SEP firmware — iOS 11.4.1 (15G77)
 
@@ -181,5 +181,15 @@ Last 15 UART lines:
 [06:55:34.642] [UNMAPPED_MMIO_WR] pa=0x600014104 sz=4 val=0x3 pc=0xfffffff0069c0fe0
 [06:55:34.642] [UNMAPPED_MMIO_WR] pa=0x600014100 sz=4 val=0x3 pc=0xfffffff0069c0fe4
 ```
+
+## Restore provisioning phase 4: save contract for the backend
+
+The next implementation boundary is SKS selector 2, separate from a boot hook:
+
+- `0x151080`: selector 2, struct size 0x60, codec `0xfe88c`, wrapper `0xfea22`, cleanup `0xfea78` (Thumb bits cleared). With `R = 4 + roundUp4(N)`, the ordinary request has zero u32 at R, caller u64 at R+4, handle u32 at R+12. Codec calls are `0xfe91c`, `0xfe974` and `0xfe98a`. It checks exact consumption at `0xfe9e0–0xfe9e4`.
+- The wrapper checks for a caller and runs the context setup before looking up the handle at `0x10f19c`. A lookup miss returns −3 (`0x10f1b4`); serialize failure returns −1 (`0x10f1a6–0x10f1b2`). The success body carries zero result at R, length u32 at R+4, then padded bag bytes at R+8 (`0xfe9a4` counted buffer). Cleanup zeroes and releases the temporary serialization output at `0xfea86–0xfea9e`.
+- Independent AP check: codec pointer at kernelcache file offset `0x1b5f3d0` maps to unslid `0x69625d4`. The client handles the request fields at `0x69626fc/0x6962718`, decodes counted reply bytes at `0x6962780`, and checks total consumption at `0x696278c–0x6962794`.
+
+This confirms how a save returns bytes. It does not supply the bag serializer, a verified synthetic persist/load vector, or the durable volume and host key binding. The next integration test must create and save a real virtual bag, cold boot twice from the same volume and host key, and verify normal boot loads that bag without creating it again. The first state query may still legitimately report a missing in-memory handle before deserialization. The milestone is a successful load through MKB_INIT.
 
 <!-- /coderabbit-ai-generated:v1 -->

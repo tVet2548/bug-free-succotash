@@ -42,7 +42,19 @@
 
 <!-- coderabbit-ai-generated-section:v1:102e12bef867af71992235a24fd20b66fb19b137adc9421c6ab4764771c7f126 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:192ec8879c3b15edd210abffc6325ba85749676b74027004acb278d16092330a -->
+
+## 15G77 restore provisioning: backend and durable volume needed
+
+- Verified the [restore sequence and SKS save contract](docs/sep_real_firmware.md): create without a passcode, save the bag file, set system, conditionally map the volume, unload. Cold boot flags are unverified.
+- This branch has the virtual SEP key and error replies but no create/save implementation. The synthetic HFS+ volume's writes are lost on shutdown. Integrating a one-time hook requires both the backend and durable guest storage bound to the same key.
+- The 180-second unprovisioned run again reached the keybagd load failure and reboot call. No deserialization or SpringBoard. The same trace unit suite pass applies to the unchanged VM. No APK built.
+
 ## 15G77 system bag: state miss traced through reboot
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 - Verified: [firmware and guest evidence](docs/sep_real_firmware.md). Empty SKS registry returns −3 without creation. With OpenSSL and both trace flags, AP consumed the error; keybagd method 14 returned 0xe00002f0. System bag load failed before deserialization. keybagd reached reboot(0).
 - Next: reproduce restore provisioning on a disposable data volume. Restore ramdisk restored_external calls MKBKeyBagCreateSystem. The normal guest expects a previously saved systembag.kb. No evidence of a long retry. Successful creation, persistence, load and SpringBoard remain unverified.
