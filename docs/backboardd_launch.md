@@ -18,7 +18,19 @@ The initial EL0 attribution attempt printed PID 0. Guest kernel translations mus
 
 <!-- coderabbit-ai-generated-section:v1:257f336a8a35a96aa57787bfd757a3e298a7b50ce9b40e091da0925ea981edf2 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:b3d9ba95a9771d1de2c5af2d5d9453f76c21f98f34021b80a84ddf220e919fc3 -->
+
+## Next observation point
+
+The receiver is present in the guest binary. At unslid containermanagerd 0x100018374–390, the demultiplexer reads the Mach message ID at header+0x14 and selects the 0x13392fd4/0x13392fd5 pair. It builds a reply with ID +100 at 0x1000183dc before checking the particular message at 0x1000183e8. Sandbox expects 0x13393038 after its RPC returns (0x6b0d0cc–d4). That matches 0x13392fd4 + 100; the request ID is also present at kernelcache file offset 0xaf72e4.
+
+The next diagnostic is to pair one request with entry and return at this demultiplexer, then follow the selected handler or the receive queue if the request never gets there. A static handler and a valid job plist do not show whether this invocation was dequeued or whether its reply was sent.
+
 ## Where the named launch waits
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 In the first diagnostic boot, the +309.6 s request for `/usr/libexec/backboardd` had TTBR0 root 0x80e4badc0. A read-only snapshot around +329 s mapped the same root to PID 133, still named xpcproxy. Its saved frame chain contains 0x71186f4 inside `mach_msg_rpc_from_kernel_proper`, Sandbox 0x6b0d090/0x6b0b3f4 and XNU exec policy 0x75cc90c. An earlier attempt at +268.8 s matched PID 132, with the same wait. No backboardd executable was found in the sampled proc tables. These are stall samples during startup; PID reuse and repeated attempts mean the same root alone cannot establish a process lifetime.
 
