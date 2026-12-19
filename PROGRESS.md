@@ -106,7 +106,19 @@
 
 <!-- coderabbit-ai-generated-section:v1:5fb387ab815c34bed5be00bc7fe1d4d85e6dc889b362de69e2207e1eae66d532 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:49099680bafb8305de8944d4a3c247baee32a00cce848c9871ea4fa36b57ef36 -->
+
+## SKGS hardware boundary (881bd17)
+
+[15G77 receiver and driver evidence](docs/sep_real_firmware.md#skgs-export-policy-and-hardware-boundary-15g77): 0x4e22 reaches 0xea2c4. For 32 bytes and zero flags, policy 0x1b020 selects AES_SEP operation 5. The 64-byte response contains a policy header, hardware policy CMAC and 32 hardware output bytes. Isolated execution verified policy packing and output layout with synthetic registers.
+
+Scope stop: KEY distributes wrapping, authentication and subkey roles. No verified mapping to the existing virtual device key. Plan a separate KEY/AES_SEP model with independent test vectors before implementing SKS 0x10/0x09. No volume or identity changes, protected boots, framebuffer checks or two-boot hashes this pass.
+
 ## Internal file-key export dependency (6f67861)
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 [Class and message evidence](docs/sep_real_firmware.md#class-records-and-the-filesystem-key-export-dependency). SKS provisions class records during bag creation. The no-passcode path still uses an additional transform. File classes take an internal service request (tag 0x736b6773, message 0x4e22) on both creation and unwrap. This was identified statically before changing the VM. The 64-byte buffer is a capacity, not proof of a 64-byte response.
 
