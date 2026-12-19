@@ -278,7 +278,22 @@ The OpenSSL host now creates the formatted sector once under the Data volume's l
 
 The guest recognized generation 1 on both patched starts. In the targeted trace com.apple.datami PID 96 sent 0x2a then 0x0b, followed by 0x0c success 34 ms later. All four NSID 6 units then contained nonempty generation 2 with valid CRCs. The first unit contains tag 0xc46b6579 at +68 (the AP write at 0x6957d50). The prior panic did not recur.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:beadef059a81309376192c658848923e9e170c5a293e1fd39d13fddbafaf43f2 -->
+
 17 ms after 0x0c the guest reported AppleKeyStore operation failure for PID 96, sel: 34 ret: e00002f0. This is a decimal user-client method (format at kernelcache file 0x96c965), not an SKS selector. AP 0x6959410–43c indexes 0x695c9bc by method minus one. Entry 33 targets 0x695a3c0 and calls 0x695537c at 0x695a43c (confirmed in the D-key LR chain). After D-key setup, 0x69553dc–f4 reads 0x536b6579 (Skey). With a zero second argument and failed read, 0x6955408 branches to 0x69554b4 and returns the error without issuing SKS 0x14. Neither plain nor high-bit Skey tag was found in the first unit. This matches the log ordering, but the branch itself was not probed and causality for [the readiness wait](display_path.md) is unresolved.
+
+### System selection and readiness (15G77)
+
+The user client loads the provider from +0xd8. Its wait at AP 0x695baf4–bb10 sleeps via vtable +0xf8 and rechecks provider byte +0x111. Scanning 0x6953000–696fdcc for direct byte stores to that offset found two:
+
+* 0x695608c stores 1 only on zero return from 0x695f3c0 (SKS 0x1e at 0x695f444). Its caller at 0x695c698 **already waits** at 0x695c678–7c.
+* Method 5 (table target 0x6959864) normalizes scalar 1 to the special bag index at 0x6959888–98b0/0x695c194. Scalar zero gives index zero. A positive temporary handle is required at 0x695c198–a8. AP 0x695c1e0 calls 0x6956104 with index in x3, preserved as w20. After SKS 0x0d (0x695e348), 0x6956184–8c stores 1 for index zero **irrespective of return status**. The caller retains that status and wakes sleepers via +0x100 at 0x695c1e4–204.
+
+At 4a15179 volume reload authenticates the file but also exposes handle 0. That makes method 14 succeed, skipping keybagd's load/select/release sequence described above. The old trace's zero byte is consistent with this; an Skey read is not a prerequisite at either store.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
