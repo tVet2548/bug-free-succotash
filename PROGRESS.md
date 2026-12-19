@@ -70,7 +70,19 @@
 
 # SEP progress
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:3353c810a2b8d50098f131e7bc01abcfabe528f2834cff4f6403eb881a755a65 -->
+
+## Indexed SIMD decoder and display retest (f9e734c)
+
+[Audit](docs/simd_display_audit.md): vector and scalar indexed single/double FP fixed. Supplemental SIMD transfer scan over the same sections (mask 0x0e000000, value 0x0c000000) dispatched all 10,656 distinct words across 13 mnemonics using 8 MiB scratch RAM and centered base registers. Acceptance only. Native verifier passed.
+
+[Boot](docs/display_path.md): former FMLA halt passed, no new halt through 475 s, persistent bag unchanged on two starts. No backboardd main or swap observed. Next capture xpcproxy launch outcome, service waits and process identity at display entries.
+
 ## Device state and console isolation (069f230)
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 [SKS 0x19](docs/sep_real_firmware.md) now returns to Container Manager. No strikes or observed backboardd entry before the next CPU halt. [Display](docs/display_path.md): unrelated memory writes explained the old bands. The reserved console kept all 41 samples at the early image; IOSurfaceCreate and display open observed, no swap. Same authenticated bag SHA across both cold starts. Native and storage tests passed.
 
