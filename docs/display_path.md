@@ -26,7 +26,34 @@ Dyld cache symbols (before slide): IOSurfaceCreate 0x181fe0cac; IOMobileFramebuf
 
 The guest logs IOMobileFramebuffer::start, AppleMobileADBE0 and AGXk startup. The host models disp0 MMIO, a 16 ms event source (runNetworkPollLoop, mask 0x1028, status 0x102c, events 0x9) and linear scanout. maybeDetectDisp0SurfaceLocked requires page alignment and contiguous physical backing across a translated IOVA. The GPU Fender register handling in paravirt_stubs.cpp is not an AGX command processor. The host does not directly implement the IOSurface / IOMFB user client API: the guest drivers must translate those operations to supported devices. The JNI callback in jni_bridge.cpp counts host presentations, so zero in a native run is not a guest swap count. No evidence yet warrants a new GPU model.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:5b0dec63ea601e1933c7c73716466dce762f366a7a022e1da4e8bd142c25f5bd -->
+
 At +340 s SpringBoard entered main; no backboardd entry matched by +475 s. At +470 s PID 98 com.apple.datami reached SKS 11, followed by AppleEffaceableStorage 0x657c930, then AP 0x6957d60 with w0=0xe00002e5 and the same panic as the first run. Both sets of 31 samples matched the baseline. This is a proven guest halt but not proof it caused the earlier absence of backboardd. See [locker evidence](sep_real_firmware.md).
+
+### Live launch wait (second post-fix cold boot)
+
+The 15G77 kernel trace shows xpcproxy PID 59 at +102 s issuing syscall 244 for /usr/libexec/backboardd at +109 s. No failed return to its calling PC was seen. The kernel and user ASIDs differ, but the TTBR0 root 0x80e53b540 matches. SpringBoard PID 54 separately reached its main signature at +253 s.
+
+While the VM was running, read-only samples of its simulated RAM resolved the guest proc table using XNU proc_find (0x743d6f0–720: mask at 0x768b3f0, buckets at 0x768b3f8, pid +16 and chain +0xa8), proc_task (0x743e060, +0x18) and proc name +0x268. On this build the task thread queue starts at +0x48, thread links +0x330, owning task +0x340 (checked per thread), kernel stack +0x70. Follow the saved x29 at stack +0x3d90 through increasing aligned frames; do not treat arbitrary stale stack words as return addresses. AP addresses omit 0xfffffff000000000.
+
+* PID 59 still named xpcproxy: saved LRs 0x71186f4 (mach_msg_rpc_from_kernel_proper) ← 0x6b0d090 ← 0x6b0b3f4 ← 0x75cc90c inside exec. Sandbox gets host special port 0x19 at 0x6b0cfd0–fe0 and sends a synchronous RPC at 0x6b0d08c. Kernelcache strings at file 0xaf68cd and 0xaf68fe identify HOST_CONTAINERD_PORT and container_manager_get_process_containers(). This is before backboardd main.
+* PID 64 containermanager: saved LRs 0x711dd08 ← 0x75713f4 ← 0x695bb08 ← 0x7573ff4 ← 0x695cc74. This AppleKeyStore path sleeps at 0x695baf4–bb04, testing [ [x23+0xd8] + 0x111 ] at 0x695bb08–10. Saved x23 is at FP−40 in the 0x711dc70 frame (0x711dc74/80/84); the live byte was zero. After that wait, 0x695bb34 would call 0x695eeec (selector 0x19 at 0x695ef68). Candidate setters are 0x695608c after success of 0x1e (0x695f444) and 0x695618c on a zero-argument path after 0x0d (0x695e348). These are static branches, not observed requests or a reason to force the flag.
+
+The concurrent waits are evidence of an upstream service dependency. The stack samples do not establish that this exact Container Manager thread owns PID 59's message, or that the eventual display contract works.
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:91736eae1d3287e13f7d606fca327f327cbb85d05ca80e2af2aef887a0f9e864 -->
+
+The same two saved chains and the zero readiness byte were present both before and after the D-key write. No new scanout was detected. Diagnosing the KeyStore readiness transition comes before changing display hardware.
+
+Final native validation at 561cefa (VM_SECONDS=475, timeout 480, temporary instruction probes): the first patched run reached DataMigration too late to exercise the D-key transaction. The targeted repeat completed it at +348 s. PID 59 still had the same RPC stack at +465 s, with PID 64 still in the readiness loop. No panic, reboot, unmapped MMIO, new unsupported SKS request or scanout update was logged on the repeat. Both runs produced 31 identical early frames each (hash above) with 501680 writes. The bag SHA-256 remained 58fefab738a649297e4bfea040a588120f469933404780da03ef13fa82598123 across all four runs. Generation 2 survived shutdown and passed CRC on all four copies; cold guest reload of the populated locker remains untested.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 

@@ -268,7 +268,19 @@ Format evidence in the D10 kernel:
 
 After the write the kernel reads the locker at 0x6957d90, then calls 0x695e250 at 0x6957dc0 (selector 12 at 0x695e2a0). SEPOS slot 0x1511e8 points to codec 0x1000ba and wrapper 0x10023a. The input adds a counted wrap to the caller (0x1001a0–bc), with result only in the response. The wrapper branches to 0x110722 at 0x10027c. A live key returns success at 0x110736–38/0x11077e. Cold load invokes unwrap (0x110774), marks valid only after success and returns −1 on failure (0x110784).
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:44c89f86c88945b14c9948801b751911a14c664df820062fc5a2f94981ab6ef4 -->
+
 The OpenSSL host now creates the formatted sector once under the Data volume's lock, in sep-state/effaceable-v1.bin. Writes replace the whole sector atomically, syncing file and directory before completion. The ready marker prevents silent recreation if that file disappears. Keep the sector, virtual SEP identity, and Data together. Existing sectors are passed through to guest validation. The model provides file persistence, not physical NAND erasure guarantees.
+
+### Post-fix trace and remaining user-client error
+
+The guest recognized generation 1 on both patched starts. In the targeted trace com.apple.datami PID 96 sent 0x2a then 0x0b, followed by 0x0c success 34 ms later. All four NSID 6 units then contained nonempty generation 2 with valid CRCs. The first unit contains tag 0xc46b6579 at +68 (the AP write at 0x6957d50). The prior panic did not recur.
+
+17 ms after 0x0c the guest reported AppleKeyStore operation failure for PID 96, sel: 34 ret: e00002f0. This is a decimal user-client method (format at kernelcache file 0x96c965), not an SKS selector. AP 0x6959410–43c indexes 0x695c9bc by method minus one. Entry 33 targets 0x695a3c0 and calls 0x695537c at 0x695a43c (confirmed in the D-key LR chain). After D-key setup, 0x69553dc–f4 reads 0x536b6579 (Skey). With a zero second argument and failed read, 0x6955408 branches to 0x69554b4 and returns the error without issuing SKS 0x14. Neither plain nor high-bit Skey tag was found in the first unit. This matches the log ordering, but the branch itself was not probed and causality for [the readiness wait](display_path.md) is unresolved.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
