@@ -82,7 +82,17 @@
 
 <!-- coderabbit-ai-generated-section:v1:6e19d0369366092d244230b2b625a735218b037f10dee15d965221c94e50841b -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:fdd7ed26a2c4475348b6249c2c0027c7c57b46273f278890f9870c994f07e392 -->
+
+## Sandbox label update (b8ed06a, c9114a3, 2e65dd4)
+
+Nine backboardd launches: AMFI returned success, Sandbox returned EPERM on exec credential label update. Full NVMe replay and IPSW executable matched byte for byte. No runtime change warranted. No main, swaps or changed samples; persistent keybag unchanged. [Evidence](docs/backboardd_launch.md). Next compare system-container metadata and service diagnostics against a restored fixture; the rejected input is still unknown.
+
 ## Backboardd exec rejection (04a9aaf, 82f9aa3)
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 Container Manager receives 0x13392fd4, sends 0x13393038 and the caller returns success. XNU subsequently kills backboardd during exec (reason namespace 9, code 8) before main. The repeat captured the same reason three times. No swap or new frame in 45 samples across two boots; system bag SHA-256 unchanged. See [launch evidence](docs/backboardd_launch.md). Next: identify the original policy error and check the guest image and metadata against the stock fixture. No runtime patch is justified yet.
 
