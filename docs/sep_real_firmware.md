@@ -322,7 +322,23 @@ The first diagnostic boot with an unselected handle failed before SKS 3: keybagd
 
 The special-bag lookup failure at 0x10f120–126 maps to −1 at 0x10f10e. Unload checks handle and caller at 0x10f372–0x10f3a6, skips unrelated entries, and returns zero after traversal (0x10f3b4). A different caller cannot remove the temporary handle.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:e7b45ecd8d790b60e494e89c4b119d772d01edbdbc3334a8959de349d2bf176e -->
+
 **Upgrading a legacy VM:** Stop the VM. Older 144-byte files do not contain a wipe envelope; normal startup rejects these instead of replacing them. Build `g++ -std=c++17 -DIOSVM_SEP_OPENSSL -Icore-vm/include tools/migrate_system_bag.cpp -lcrypto -o /tmp/migrate` and run `/tmp/migrate OLD_SEP_STATE NEW_SEP_STATE` with a new directory on a private filesystem. Only use the new directory as sep-state after exit 0. The tool copies the VM key and Data image, preserves previous locker records and wraps the authenticated inner plist. It requires the VM's known fixed extent, valid CRCs and sufficient free space in every copy. Keep the original as a backup.
+
+### Two cold boots: BAG1, readiness and the next call
+
+Native OpenSSL runner, 475 seconds inside timeout 480, same Data, NS6 and virtual key, reconstructed fixture. First run exercised the selection path before the final wrong-owner error handling adjustment; the second ran a750da9 with additional caller probes. The focused tests cover both nonowner cases. The earlier 144-byte diagnostic fixture was converted separately and authenticated offline. A legacy volume with an existing D-key was not available for conversion testing.
+
+Both runs emitted method 14 not-found, SKS 3 success, “set handle 1 as special bag 0”, SKS 13 success, 0x695618c, SKS 5 success and DONE MKB_INIT. The second loaded the existing bag. SHA-256 of systembag.kb after each shutdown: 930f70ef9b3925a92a4d855bf205985ac1557182d49d4fe9da87758f037fb6d9.
+
+In run 2 current process (AP 0x7508a98 and name +0x268 at 0x743de04) identified keybagd PID 14 at the store (+45 s). At +106 s containermanager PID 64 passed 0x695bb10 → 0x695bb14. Its next call at 0x695bb34 goes to 0x695eeec → 0x695ef68, matching unsupported selector 0x19, sequence 8, 96 bytes in the same millisecond. No 0x695bb38 return before shutdown. MobileKeyBag _aks_get_device_state and _aks_get_extended_device_state select methods 17/35 at 0x1d8bc/0x1d9a4. SEPOS slot 0x1513bc. Both runs logged four timeout strikes 80 s apart. DataMigration PID 94 entered method 34 at 0x695a3c0 → 0x695537c, but neither 0x69553f4 nor 0x695a440 was hit. No method 34 success or observed Skey read completion.
+
+SpringBoard entry candidates at +137/+133 s (instruction 0xa9bc5ff8 at executable page offset 0x1d48); no backboardd match (0x6db923e9 at +0x33bc). No observed panic or unmapped MMIO. Of 31 RGBA samples per run at 15-second intervals, 12 differed from the early image starting at +300 s, then 14 on the second boot from +270 s. Inspected samples show horizontal bands, not a recognizable UI. Guest FB writes: 1579600 / 2230152. No evidence of a completed compositor swap.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
