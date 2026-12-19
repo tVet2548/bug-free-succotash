@@ -114,7 +114,17 @@
 
 <!-- coderabbit-ai-generated-section:v1:13ef3b75c6bff27a001e42da3366ba670a0a70cd091805db09df8e710a56e241 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:3aedb44ce313b4f5cb1d1fce24127c44f57edb9be51bea1ff6dc0d6c9cef8103 -->
+
+## 15G77 rebuilt guest — unprotected baseline
+
+Rebuilt from the workflow IPSW with the signed SEP overlay and unmodified kernel. This is a newly provisioned VM identity, not recovery of a prior sandbox's private key. Cold boots of 175 and 155 seconds completed MKB_INIT, first provisioning and then loading the same 271-byte systembag.kb (SHA-256 `38b42d361c1e84542ecb8d8ae79eb1e2548b1fcca172fa498f53b88a6043f6e0`). A third 275-second boot retained that hash and reproduced Container Manager +0x7df4 = -1, +0x7e08 = 45. After shutdown the HFS catalog contained mobile, root, and root/Library/MobileContainerManager/containers.sqlite3 (ID 87, 4096 bytes). The effaceable namespace is provisioned by the VM; no synthetic Skey stash was added.
+
 ## Protected Data format experiment
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 With the VM stopped, build the offline formatter from the repository root:
 
