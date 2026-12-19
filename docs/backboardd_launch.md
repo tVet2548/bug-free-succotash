@@ -40,7 +40,17 @@ In containermanagerd the strings at +0x3e994 and +0x3e9a7 distinguish Shared/Sys
 
 The fresh IPSW has no static containers tree. On the repeat, root 0x80e4bb080 got success from lstat64 of /private/var/containers/Data/System at 11:47:31.278. It got ENOENT on /private/var/mobile and on /private/var/root/Library/MobileContainerManager/containers.sqlite3 (11:47:50.576 and .635). The latter could be an initial creation probe. No backboardd-specific directory lookup was recorded by the selected syscall probes. The old sandbox volume was unavailable. The reconstructed HFS+ catalog after boot 1 showed only the seed entries, unlike the live lookup on boot 2. A catalog listing alone cannot establish the live namespace or ACLs.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:c2e08397a9a3b7db57419a9124d0440f7e51b4292df36e84ab352a0c31c62510 -->
+
+## Provisioning decision
+
+The IPSW private/var/mobile entry (inode 159202) uses 0711 and 501:501. That missing directory is a fixture difference, but the recorded Sandbox failure is a false service status shared by multiple clients. There is no demonstrated backboardd resource path, metadata value, or failed access to that specific directory. No synthetic database, directory, ACL or policy change is justified. Next capture the guest service's error from the create/lookup operation and correlate it to the requesting signing ID. Check journal persistence before equating offline absence with a live lookup failure.
+
 ## Exec policy attribution on 15G77
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
