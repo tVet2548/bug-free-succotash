@@ -58,7 +58,17 @@ A separate native replay built the 4 KiB GPT view over the read-only VM rootfs a
 
 The guest runs its own XNU policies. The measured failure is a nonzero Sandbox label update, with a successful AMFI callback and matching executable bytes. No missing CodeDirectory parser feature or faulty DMA transfer was demonstrated. There is no basis for a storage or verifier change. The next diagnostic is to compare the guest's system-container metadata and normal service diagnostics with a restored 15G77 fixture. Transport success alone does not validate the returned container data.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:49d8d6ad9e48457068577e2ce106a0793fca4fbbe3a6f671a05d4192c9aae700 -->
+
+## Policy trace boot
+
+The 475 s internal run under timeout 480 exited 0 after 14841233408 instructions. Nine backboardd launches returned zero from AMFI and the container RPC, then 1 from Sandbox, followed by reason 9/8. No backboardd main or Begin/Layer/End calls were observed. MobileGestaltHelper and profiled opened displays; mediaserverd made 11 surface allocations. All 31 framebuffer samples matched the boot image. Data/keybags/systembag.kb SHA-256 was 930f70ef9b3925a92a4d855bf205985ac1557182d49d4fe9da87758f037fb6d9 before and after. The temporary probes made no guest policy changes.
+
 ## Container RPC and exit validation
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
