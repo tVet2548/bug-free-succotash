@@ -206,6 +206,20 @@ After method 14 succeeds, keybagd reaches +0x24e00, then +0x24f20 and the exit(0
 
 ### Limits of the post-cleanup trace
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:6247f3f331e5d77378aebf79a969ab315f2a3aba194086b7bca8a1f408c9c6bb -->
+
 In the first 175-second run with cleanup, selector 4 succeeded again ~44 s after selector 27. The later MMIO reads at PA 0x600014110/108 (unslid kernel PCs 0xfffffff0069c1120/1130) and writes at 0x600014104/100 (PCs 0xfffffff0069c0fe0/0fe4) are ApplePMGR bridge byte counters. The kext Mach-O at kernelcache.raw +0x98aa00 maps __TEXT at 0xfffffff005e76a00. References at +0x69c10b0 and +0x69c0f30 relative to 0xfffffff000000000 resolve to _readBridgeByteCounters and _enableBridgeByteCounters (strings at file +0x993717 and +0x9934ee). These are not evidence of a reset or its cause. Trace the next userland startup service and any actual reboot syscall before changing MMIO behavior.
+
+## SKS 0x2a: set environment (15G77)
+
+This is AppleSEPKeyStore's `set_env` operation (kernelcache file string `0x96c44c`). The kernel routine at unslid `0xfffffff006957a68` reads `cpx-encryption-mode`, zeros the configuration at `0x6957a98`, writes version 1, and calls the AP wrapper at `0x696007c`. Its caller at `0x6955598` is in the AppleSEPKeyStore setup path; the wrapper selects 0x2a at `0x69600cc`. D10AP ADT property at file `0x22824` supplies little endian mode 1. The earlier occurrence after SpringBoard entry does not identify its user process.
+
+The SEPOS descriptor is at payload `0x151620`, with codec `0x1047aa` and wrapper `0x10492a` (Thumb bits cleared). The AP codec at unslid `0xfffffff006967e00` agrees: caller transfer at `0x6967f28`, counted data at `0x6967f48`, both request-only. For the clear 1128-byte request, the counted 72-byte context ends at byte 76; result u32 is at 76, caller u64 at 80, count u32 at 88 and configuration at 92. The configuration is 0x40c bytes. SEPOS wrapper checks zero result and nonzero caller before context setup at `0x104952`. The service at `0x10ef08–0x10ef48` rejects missing data, wrong size or non-v1 with −10, stores the mode (configuration +4), and checks bit 1 at configuration +8 for a separate SARS notification (`0x11e55a`). This service sets volatile configuration without using a bag handle or doing a keybag lookup.
+
+For the clear v1/no-session, mode 1, zero auxiliary fields subset, the VM stores the mode in the existing virtual backend and returns an 80-byte response: counted context, refreshed nonce and digest using the existing clear envelope, then zero result at 76. No caller or blob in the reply. The setting is reset with the VM's virtual service. Protected sessions, other modes and the optional SARS path are unmodeled. This operation does not change the persisted bag.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->

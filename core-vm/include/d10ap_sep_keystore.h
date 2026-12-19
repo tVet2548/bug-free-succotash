@@ -27,6 +27,7 @@ inline KeyStoreLayout checkKeyStoreLayout(uint8_t selector, const uint8_t* data,
             fieldsBeforeLength = 8;
             break;
         case 2: // save: fixed-width handle instead of a counted blob
+        case 0x2a: // set_env (0x6967e00): result, u64, counted environment
         case 3: // 0x69627dc
             fieldsBeforeLength = 12; // result, u64
             break;
@@ -92,7 +93,18 @@ inline int keyStoreRequestError(uint8_t selector, const uint8_t* data, size_t si
     uint8_t response[148]{};
     std::memcpy(response, data, 76);
     size_t bytes = 84;
-    if (selector == 0x1b) {
+    if (selector == 0x2a) {
+        // SKS stores a runtime setting. This operation does not open,
+        // provision, wrap, or change the persisted system bag.
+        if (handle != 0x40c || word(data+92) != 1) return -10;
+        const uint32_t mode = word(data+96);
+        // The D10 AP path supplies the mode and no auxiliary environment
+        // fields. Requests needing the optional SARS service stay unsupported.
+        for (size_t i = 100; i < size; ++i)
+            if (data[i]) return 0;
+        if (!bag->setEnvironment(mode)) return 0;
+        bytes = 80;
+    } else if (selector == 0x1b) {
         bag->releaseCaller(caller);
         bytes = 80; // context and result, no caller in reply
     } else if (selector == 1) {

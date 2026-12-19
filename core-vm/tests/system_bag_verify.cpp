@@ -8,7 +8,7 @@ int main() {
     VirtualSepKey key{};
     key[0] = 1;
     VirtualSystemBag bag, loaded;
-    uint8_t packet[164]{72}, reply[148]{};
+    uint8_t packet[1128]{72}, reply[148]{};
     packet[20] = packet[80] = 1;
     size_t length = 0;
     auto call = [&](int op, size_t size) {
@@ -35,6 +35,24 @@ int main() {
     assert(call(2, 92) == -3);
     packet[88] = 0;
     assert(call(4, 100) == 0 && length == 92);
+    std::memset(packet+88, 0, sizeof(packet)-88);
+    packet[88] = 0x0c;
+    packet[89] = 4;
+    packet[92] = packet[96] = 1;
+    assert(call(0x2a, 1128 - 4) == -13 && length == 0);
+    packet[92] = 2;
+    assert(call(0x2a, 1128) == -10 && length == 0);
+    packet[92] = 1;
+    packet[100] = 2;
+    assert(call(0x2a, 1128) == 0 && length == 0 && bag.environmentMode() == 0);
+    packet[100] = 0;
+    assert(call(0x2a, 1128) == 0 && length == 80 && bag.environmentMode() == 1);
+    unsigned char replyDigest[32];
+    SHA256(reply+20, length-20, replyDigest);
+    assert(!std::memcmp(reply+4, replyDigest, 16));
+    assert(reply[76] == 0 && reply[77] == 0 && reply[78] == 0 && reply[79] == 0);
+    VirtualSystemBag::Blob original{};
+    assert(bag.save(VirtualSystemBag::system, original) && original == blob);
     auto plist = bag.encode(blob);
     // Reopen the actual seeded disk with a fresh key store. Losing the
     // binding key or damaging the saved blob must not call init again.
@@ -72,6 +90,7 @@ int main() {
     plist[60] ^= 1;
     assert(!loaded.restore(key, plist));
     bag.reset();
+    packet[89] = 0;
     packet[88] = 64;
     std::memcpy(packet+92, blob.data(), blob.size());
     assert(call(3,156) == 0 && length == 84);

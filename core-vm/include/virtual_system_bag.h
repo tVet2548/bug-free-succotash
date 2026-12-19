@@ -18,7 +18,16 @@ public:
     static constexpr uint32_t system = 0;
 
     bool active() const { return active_; }
-    void reset() { active_ = false; owner_ = 0; blob_ = {}; }
+    void reset() { active_ = false; owner_ = 0; blob_ = {}; environmentMode_ = 0; }
+
+    bool setEnvironment(uint32_t mode) {
+        // Only the observed D10 CPX mode is modeled. No hardware key
+        // derivation modes are supported by this VM-private bag format.
+        if (mode != 1) return false;
+        environmentMode_ = mode;
+        return true;
+    }
+    uint32_t environmentMode() const { return environmentMode_; }
 
     bool hasHandle(uint32_t handle, uint64_t caller) const {
         return active_ && (handle == system ||
@@ -86,6 +95,7 @@ public:
 
 private:
     uint64_t owner_ = 0;
+    uint32_t environmentMode_ = 0;
     bool active_ = false;
     Blob blob_{};
 
