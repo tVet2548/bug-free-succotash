@@ -30,7 +30,19 @@
 
 15G77 containermanagerd baseline at 11:58:13.579: +0x272a0 received com.apple.backboardd, create=1, class 12. The actual system-container dispatch is +0x18cdc (UID 501, class 12), distinct from +0x18c5c. The method list at +0x5adb8 identifies the implementation. The first recorded creation failure is MCMErrorDomain 7 at +0x282e0/+0x282f0 (“Failed to create staging dir”). The subsequent cleanup at +0x277a4 calls _moveItemAtURLToDeathRow:isDir:startDeletionThread:error: and returned false at +0x277a8. The branch at +0x277c4 fell through to “Failed to remove staging dir” at +0x277f4, code 9 at +0x27804. The code getter +0x2784c returned 9 and +0x27854 wrote it to the out parameter. The caller saw nil at +0x18ce4 at 11:58:16.865, then cleared success at +0x18d24. PID 59's Sandbox denial followed at .881. The numeric 9 is an MCM error, not a POSIX errno.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:3d2a5ccd674859382ec7cb86b05b9004b0736438fc1e694c36fcadc23ed41a5b -->
+
+## Restore and database ownership
+
+The 15G77 restore ramdisk's restored_external loads /mnt1/private/var and /mnt2 at +0x1d634/+0x1d63c, calls BOMCopierCopy at +0x1d650 and reports “copy var failed” at +0x1d678 on failure. The VM mounts its own seed over /private/var without that copy. Stock APFS lists mobile (501:501, 0711), root (0:0, 0750), root/Library (0:0, 0700). The old seed has none of them. Before migration, stat of /var/root returned ENOENT at 11:56:19.310; mkdir of /private/var/root returned EPERM at 11:58:45.171.
+
+Container Manager appends Library/MobileContainerManager (+0x1a0f8), and Library/Caches/com.apple.containermanagerd (+0x19f80) to the same base. The latter requests intermediate directories at +0x19fd0 and stagingDirectory appends Staging to cachesDirectory at +0x1a738–754. The database is not shipped by restore. MCMSQLiteDB calls sqlite3_open_v2 with flags 6 (read/write and create) at +0x3897c–988 and supplies CREATE TABLE IF NOT EXISTS statements at +0x389fc. Before migration the database stat and creation of a sibling migration temp directory returned ENOENT. Restore the parents, leaving managed files and staging to the guest.
+
 ## Container reply status on 15G77
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
