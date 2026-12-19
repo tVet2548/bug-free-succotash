@@ -90,7 +90,19 @@
 
 <!-- coderabbit-ai-generated-section:v1:46f2c20fd8ae953a328b1c5ce47f1ca277a78e585198b3cd2df67459a53218d1 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:15287a29e11c09bc2fa0f532663e110b1eda2d9f191ba4e2c3d163fa6c17dce9 -->
+
+## Backboardd staging on migrated Data (a730a65 through 77953a4)
+
+Restore layout fixed for fresh and clean legacy seeds: mobile, root and root/Library. Run tools/migrate_data_dirs.py offline on either supported old seed only; populated or split catalogs require a filesystem-aware migration. Guest now creates containers.sqlite3. Native storage verification, both legacy migrations and keybag persistence passed. See [thread-correlated evidence](docs/backboardd_launch.md#migrated-data-protection-class-failure).
+
+Backboardd class 12 now returns MCM 7 instead of cleanup error 9. The directory exists but setting protection class 0 fails with ENOTSUP. Next compare the stock Data volume's protection metadata and mount setup against the synthesized HFS+ volume. No Sandbox change. No backboardd main, swaps or new frames across 475s and 210s boots.
+
 ## Container reply status (0688692, 9aa73ea, 37ad968)
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 15G77: successful transport carried status 0. Sandbox rejected the status at 0x6b0b604 before consuming a path. The entitlement is Boolean. The live system directory lookup succeeded; no missing backboardd resource was isolated. Next trace containermanagerd +0x18c5c result and service error for the actual signing ID. Both cold boots and legacy migration preserved their respective bags; no swaps or new frames. [Evidence](docs/backboardd_launch.md).
 
