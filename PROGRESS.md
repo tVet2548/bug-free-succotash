@@ -86,7 +86,17 @@
 
 <!-- coderabbit-ai-generated-section:v1:fdd7ed26a2c4475348b6249c2c0027c7c57b46273f278890f9870c994f07e392 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:46f2c20fd8ae953a328b1c5ce47f1ca277a78e585198b3cd2df67459a53218d1 -->
+
+## Container reply status (0688692, 9aa73ea, 37ad968)
+
+15G77: successful transport carried status 0. Sandbox rejected the status at 0x6b0b604 before consuming a path. The entitlement is Boolean. The live system directory lookup succeeded; no missing backboardd resource was isolated. Next trace containermanagerd +0x18c5c result and service error for the actual signing ID. Both cold boots and legacy migration preserved their respective bags; no swaps or new frames. [Evidence](docs/backboardd_launch.md).
+
 ## Sandbox label update (b8ed06a, c9114a3, 2e65dd4)
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 Nine backboardd launches: AMFI returned success, Sandbox returned EPERM on exec credential label update. Full NVMe replay and IPSW executable matched byte for byte. No runtime change warranted. No main, swaps or changed samples; persistent keybag unchanged. [Evidence](docs/backboardd_launch.md). Next compare system-container metadata and service diagnostics against a restored fixture; the rejected input is still unknown.
 
