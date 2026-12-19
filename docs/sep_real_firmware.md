@@ -291,7 +291,19 @@ The user client loads the provider from +0xd8. Its wait at AP 0x695baf4–bb10 s
 * 0x695608c stores 1 only on zero return from 0x695f3c0 (SKS 0x1e at 0x695f444). Its caller at 0x695c698 **already waits** at 0x695c678–7c.
 * Method 5 (table target 0x6959864) normalizes scalar 1 to the special bag index at 0x6959888–98b0/0x695c194. Scalar zero gives index zero. A positive temporary handle is required at 0x695c198–a8. AP 0x695c1e0 calls 0x6956104 with index in x3, preserved as w20. After SKS 0x0d (0x695e348), 0x6956184–8c stores 1 for index zero **irrespective of return status**. The caller retains that status and wakes sleepers via +0x100 at 0x695c1e4–204.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:fae7a1091d6f2a8b60773522f182a9ea970cbb634be9153218cd3d1f07d73fe5 -->
+
 At 4a15179 volume reload authenticates the file but also exposes handle 0. That makes method 14 succeed, skipping keybagd's load/select/release sequence described above. The old trace's zero byte is consistent with this; an Skey read is not a prerequisite at either store.
+
+### Skey is a stash locker
+
+In the restore ramdisk MobileKeyBag symbol table, _aks_stash_load at 0x1a1d4 passes zero flags to __aks_stash_load at 0x1a1e0. The latter builds two scalars (0x1a218–1c) and calls decimal method 34 at 0x1a230–4c. _aks_stash_verify (0x1a2b0) also uses this helper. AP 0x695a418–43c passes a Boolean derived from scalar 1 as w3, saved in w20 at 0x6955398. Thus the zero-flag path propagates the missing locker error at 0x6955408; a present locker goes through 0x6955434 and the zero-flag path can remove it at 0x695546c. Kernel strings at file 0x96c09e and 0x96c0f7 identify init_s_key and save failure.
+
+SEPOS slot 0x151308 (SKS 0x14) points to wrapper 0x1015be calling service 0x10bf8c at 0x101606. The AP owns the locker tag; no matching literal Skey string was found in the decrypted firmware. The restore executable imports MKBDeviceObliterateClassDKey, MKBKeyBagCreateSystem and MKBSetLogFunction (0x92ea5–0x92eda). Its 0x1d500 → 0x1d5a8 → 0x1d5d4 sequence above has no observed stash-create step. No basis to provision a stash or infer an escrow format from the tag.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
