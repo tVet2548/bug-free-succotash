@@ -1,6 +1,6 @@
 <!-- coderabbit-ai-generated:v1 -->
 
-<!-- coderabbit-ai-generated-section:v1:b0747f9056e360d6edb09f9d838713a85e5e8c083a83aae542e2b722d1e597ec -->
+<!-- coderabbit-ai-generated-section:v1:ee2c2ea4b10c3b9e27df4c876d5deceeee58942e356c7c2f29acaef2197377d9 -->
 
 # D10AP SEP firmware — iOS 11.4.1 (15G77)
 
@@ -73,5 +73,13 @@ The native suite passed with OpenSSL enabled, including padded context bounds, d
 - OpenSSL dispatch: MKB_INIT, selector 4, sequence 1 passed the clear v1 checksum and queued status −3 (0x00000000fd018412). No subsequent create or load appeared. Later unmapped MMIO at 0x600014100–0x600014110 does not establish causation.
 
 No evidence of SpringBoard or completed storage initialization. The next check is whether the AP consumed that exact mailbox reply and which branch it took. A live firmware comparison is still needed for initial handle population, protected sessions and bag persistence.
+
+## Follow-up phase 1: selector 4 on an empty registry
+
+**The miss returns −3 without creating a bag.** This is one branch of a larger state routine, not a retry loop. All addresses here are decrypted payload offsets.
+
+1. Entry 0x1510c8 selects wrapper 0xfeea6. At 0xfeefc it calls 0x10f7da and at 0xfef00–0xfef02 returns directly. The state routine calls lookup at 0x10f818. Lookup loads the list head at 0x10efda, compares handle +0x118 and follows +0x144. Empty or exhausted, 0x10efea–0x10eff0 returns null.
+2. 0x10f81c–0x10f822 tests that pointer and branches directly to 0x10fc86, skipping even the query-mode test at 0x10f828. MVN #2 produces −3. 0x10fc8a saves it; 0x10fc98 clears a temporary; 0x10fc9c–0x10fc9e reloads it and jumps to the stack check. 0x10fc72 copies it to r0 and 0x10fc80 returns.
+3. 0x11f806–0x11f80e stores 0xfd in byte 3 and branches to 0x11f8c4, skipping encoding. Cleanup at 0xfef0c–0xfef3a clears/frees optional data. Neither creation at 0x110100 nor insertion at 0x11048a is on this miss path. This does not determine which handles were populated before dispatch. An empty registry and an empty disk are different conditions.
 
 <!-- /coderabbit-ai-generated:v1 -->
