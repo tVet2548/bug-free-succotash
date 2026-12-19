@@ -48,7 +48,19 @@ The fresh IPSW has no static containers tree. On the repeat, root 0x80e4bb080 go
 
 The IPSW private/var/mobile entry (inode 159202) uses 0711 and 501:501. That missing directory is a fixture difference, but the recorded Sandbox failure is a false service status shared by multiple clients. There is no demonstrated backboardd resource path, metadata value, or failed access to that specific directory. No synthetic database, directory, ACL or policy change is justified. Next capture the guest service's error from the create/lookup operation and correlate it to the requesting signing ID. Check journal persistence before equating offline absence with a live lookup failure.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:5139d47e7713915f3a7f3b82ec3a3abe1dd81cf470bb5750a0d857108c8c1faa -->
+
+## Reconstructed volume validation
+
+Both native runs finished normally: 475 seconds under timeout 480, then 225 seconds under timeout 240. The full run logged 58 platform upcall failures, three display-open and 15 IOSurface creation signature matches. All 21 status probes on the repeat saw type 0, value 0 and internal result 8. No backboardd main or Begin/Layer/End signature appeared. All 31 + 15 samples matched the boot frame.
+
+The repeat loaded the existing bag. Its SHA-256 at initialization and after both boots was d8c94bb4a8c6bcd63af3a7378e4a28a502054f4dfc1c4af6dd9b11a76ed77bb9. Separately, tools/migrate_data_dirs.py passed on a clean dd41c95 seed. tmp and db/timezone had modes 1777 and 0755, with the legacy bag digest unchanged. This does not extend the tool to arbitrary live or split catalogs.
+
 ## Exec policy attribution on 15G77
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
