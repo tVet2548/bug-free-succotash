@@ -14,7 +14,21 @@ The first diagnostic boot at ac91538 logged the literal path `/usr/libexec/backb
 
 The initial EL0 attribution attempt printed PID 0. Guest kernel translations must be taken from a live EL1 address space, not from the end of the ERET preparation path. An EL1 syscall dispatcher probe and the thread pmap are used for confirmation in the next diagnostic pass.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:257f336a8a35a96aa57787bfd757a3e298a7b50ce9b40e091da0925ea981edf2 -->
+
+## Where the named launch waits
+
+In the first diagnostic boot, the +309.6 s request for `/usr/libexec/backboardd` had TTBR0 root 0x80e4badc0. A read-only snapshot around +329 s mapped the same root to PID 133, still named xpcproxy. Its saved frame chain contains 0x71186f4 inside `mach_msg_rpc_from_kernel_proper`, Sandbox 0x6b0d090/0x6b0b3f4 and XNU exec policy 0x75cc90c. An earlier attempt at +268.8 s matched PID 132, with the same wait. No backboardd executable was found in the sampled proc tables. These are stall samples during startup; PID reuse and repeated attempts mean the same root alone cannot establish a process lifetime.
+
+Sandbox 0x6b0cfd4–fe0 requests host special port 25. Its strings `HOST_CONTAINERD_PORT` and `container_manager_get_process_containers()` are at kernelcache file offsets 0xaf68cd and 0xaf68fe. At 0x6b0d08c it issues the synchronous RPC and at 0x6b0d090 checks the result. The Container Manager job plist binds `com.apple.containermanagerd.upcall` to HostSpecialPort 25. Its PID 64 returned through the SKS state path 0x695bb38 at +119.0 s; the previous SKS 0x19 timeout is absent from that transaction. The matched xpcproxy still waited minutes later. There is no direct correlation between a particular server thread and the unanswered request.
+
+Evidence places the wait before backboardd image startup. It does not show a missing display interface or authorize changing the Sandbox request, skipping its policy check, or forcing a reply. No behavior patch is justified by this trace.
+
 ## Display call ownership
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 For the first diagnostic boot, independently read the live guest process/thread tables and matched the probe's TTBR0 root to the thread's map and pmap. XNU loads the active map from thread+0x348 and pmap from map+0x48 (0x71ed958–64). It loads the table base from pmap+8 and inserts the ASID from +0x20 before writing TTBR0 (0x71ec678–8c). Comparing roots without the ASID fixes the earlier PID 0 attribution issue.
 
