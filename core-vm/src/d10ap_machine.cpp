@@ -4911,6 +4911,20 @@ void D10ApMachine::writePhysicalAtPa(uint64_t paddr, uint64_t value, uint8_t siz
             if (result == D10ApSepRom::WriteResult::Unsupported) {
                 D10ApSepRom::KeyStoreHeader header{};
                 if (sepRom_.decodeKeyStoreHeader(guestRamSize_, header)) {
+                    const auto* input = guestRam_ + header.inputOffset;
+                    const int error = keyStoreRequestError(header.selector, input, header.inputBytes);
+                    if (error && sepRom_.replyKeyStoreError(error)) {
+                        syncSepRxIrqLocked();
+                        if (sepKeyStoreTraceCount_ < 8) {
+                            ++sepKeyStoreTraceCount_;
+                            char line[128];
+                            std::snprintf(line, sizeof(line),
+                                "[SEP_CTRL] KeyStore selector=0x%02x sequence=0x%02x status=%d",
+                                unsigned(header.selector), unsigned(header.sequence), error);
+                            DualLogger::instance().log(LogStream::UartKernel, line);
+                        }
+                        return;
+                    }
                     keyStoreBlocked_ = true;
                     // Distinguish repeated mailbox writes from guest-side timeout
                     // messages. Limit UART traffic independently of other endpoints.
@@ -4919,8 +4933,7 @@ void D10ApMachine::writePhysicalAtPa(uint64_t paddr, uint64_t value, uint8_t siz
                         char line[192];
                         const auto count = ++sepKeyStoreTraceCount_;
                         const char* layout = "unknown";
-                        switch (checkKeyStoreLayout(header.selector, guestRam_ + header.inputOffset,
-                                                    header.inputBytes)) {
+                        switch (checkKeyStoreLayout(header.selector, input, header.inputBytes)) {
                             case KeyStoreLayout::Valid: layout = "valid"; break;
                             case KeyStoreLayout::Invalid: layout = "invalid"; break;
                             case KeyStoreLayout::Unknown: break;

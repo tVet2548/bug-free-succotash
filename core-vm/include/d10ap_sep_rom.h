@@ -172,18 +172,30 @@ struct D10ApSepRom {
     };
 
     bool decodeKeyStoreHeader(size_t guestRamBytes, KeyStoreHeader& header) const {
-        // The AP sends requests with the reply bit and bytes 3 through 5 clear.
-        constexpr uint64_t reserved = 0x0000ffffff008000ULL;
+        // SKS +0x11f796 splits the high word into a byte offset and length.
+        constexpr uint64_t reserved = 0x00000000ff008000ULL;
         if (!keyStoreBuffersReady() || endpoint(lastCommand_) != 0x12 ||
             (lastCommand_ & reserved)) return false;
+        const auto offset = static_cast<uint16_t>(lastCommand_ >> 32U);
         const auto bytes = unsigned(lastCommand_ >> 48U);
         const uint64_t input = (uint64_t{transfers[1]} << 12) - kGuestDramBase;
         const uint64_t output = (uint64_t{transfers[2]} << 12) - kGuestDramBase;
-        if (bytes > kTransferBytes || guestRamBytes < kTransferBytes ||
+        if (offset > kTransferBytes || bytes > kTransferBytes - offset || guestRamBytes < kTransferBytes ||
             input > guestRamBytes - kTransferBytes || output > guestRamBytes - kTransferBytes)
             return false;
         header = {opcode(lastCommand_), static_cast<uint8_t>(lastCommand_ >> 8U), bytes,
-                  static_cast<size_t>(input), static_cast<size_t>(output)};
+                  static_cast<size_t>(input + offset), static_cast<size_t>(output)};
+        return true;
+    }
+
+    // Decrypted payload +0x11f728: a failed decode leaves status -13.
+    // No output bytes are published on this path.
+    bool replyKeyStoreError(int status) {
+        if (status >= 0 || status < -128 || queued == replies.size() ||
+            !keyStoreBuffersReady() || endpoint(lastCommand_) != 0x12 || (lastCommand_ & 0x8000))
+            return false;
+        enqueue((lastCommand_ & 0xffffffULL) | 0x8000ULL |
+                (uint64_t{static_cast<uint8_t>(status)} << 24));
         return true;
     }
 

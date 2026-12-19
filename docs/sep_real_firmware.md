@@ -47,7 +47,40 @@ Little endian. The context reader (0x120344–0x1203c6) consumes u32 N then N by
 
 ## Phase 4: emulator comparison
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:b4cac767c35730d162c81ab19a84ad91a0f925a747c1a02c9fa58489c0569383 -->
+
 The former checkKeyStoreLayout required N=72. That matches the AP writer but differs from SKS framing. The diagnostic now locates R dynamically and retains the zero-result, exact-length and padding checks. For N=72 the original 100/92/100 byte minima still apply. A length-valid frame is not proof of authentication. The no-reply path remains in place pending the service and context evidence above.
+
+## Follow-up: endpoint 0x12 dispatch and status
+
+The caller of the table lookup resolves the earlier transport and status uncertainties:
+
+- 0x11f6f8 is the SKS mailbox handler. At 0x11f728–0x11f738 it defaults byte 3 to 0xf3 (−13), sets the reply bit in byte 1, and copies byte 2. At 0x11f746–0x11f74c it selects bits 8–14 and calls 0x10a782. For selectors through 0x49 that lookup computes VA 0x5d038 + 36 × selector (0x10a782–0x10a7a0).
+- 0x11f782 and 0x11f89c specify endpoint 0x12 for transfers. 0x11f796–0x11f7d8 splits the upper word into u16 offset and u16 length and checks both against input capacity. The AP normally uses offset zero. This path directly associates SKS with endpoint 0x12; no global endpoint array was identified.
+- 0x11f7ea–0x11f80e calls entry +12 (decode), then +16 (wrapper) with null external caller. Decode failure leaves −13. The low byte of the wrapper return becomes byte 3. Only zero enters the encoder at 0x11f810–0x11f828. Success stores length at +6 and zero offset at +4 (0x11f832/838); encode failure restores −13 (0x11f890). Entry +20 cleans up at 0x11f8c4.
+- Clear context: 0x1206e4 calls 0x13ff4c, selecting the SHA-256 descriptor at 0x14e934 (initial words at 0x14e914). Updates at 0x12072a/738/746/754/768/774 cover context bytes [16,72) then the body. Context +16 must be 1. At 0x1207b8 the decoder compares 16 digest bytes against the context prefix. Internal −15 on mismatch becomes decode failure. This unkeyed checksum is not a wrapping algorithm.
+- 0x120b18–0x120b52 looks up a nonzero context +32 u64 in a session list, returning −16 on a miss. At 0x10f818 the state service calls 0x10efd0, searching records by handle (+0x118) with caller checks (+0x120). A null result branches to 0x10fc86 and returns −3 via 0x10fc9c. Query mode (last u32 = −1, 0x10f828) can return record +0x110 at 0x10fc42. This establishes a handle lookup error, not the absence of a persistent bag.
+- Create and selector 3 call the same handle insertion routine at 0x110386 and 0x1105a2. With requested handle −1, 0x1104bc starts at 1 and advances past existing handles. 0x1104f8–0x110522 records caller and handle and links the object. Selector 3 passes its blob to 0x10dae6 at 0x110554 before registration and returns the handle at 0x1105de, consistent with load.
+
+### Host integration
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:7882613d58b31baff8cef9a73193b28a0d6a61041772d362c3ef9443381ea910 -->
+
+For the [native runner](boot_results.md), add `-DIOSVM_SEP_OPENSSL` to flags and `-lcrypto` after objects on both link lines. This enables clear v1 integrity checking and error replies for a missing caller or an empty handle registry. Protected bodies, nonzero sessions requiring lookup, and successful bag operations remain unsupported. Without OpenSSL only structural failures produce errors. The Android build does not enable this option.
+
+### Key wrap evidence
+
+The create path calls 0x10c270 at 0x1101a6. At 0x10c2c6–0x10c2f4 it supplies the eight 0xa6 bytes at 0x144a98, 32 input bytes, object +0x38 output, +0x60 length and callback VA 0x2a7ad to 0x11d38e. The wrap loop XORs a counter (0x11d658) and runs six passes (0x11d67c). In selector 3, the parser reads WRAP into +0x64 at 0x10d1da–0x10d1f2. For WRAP=1 and nonzero length, 0x10dbb2–0x10dbea passes the same IV, callback and wrapped field to 0x11d7c4. The reverse loop starts at 5 (0x11d972), decrements (0x11daa4) and checks both IV words (0x11daba–0x11dac2).
+
+This matches the [RFC 3394 key wrap structure](https://www.rfc-editor.org/rfc/rfc3394.txt). The callback at 0x11e7ac delegates to 0x11e6d2. The key source, hardware mode, complete bag serialization and other WRAP variants are unresolved. The firmware decryption key is not evidence of a bag wrapping key.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 

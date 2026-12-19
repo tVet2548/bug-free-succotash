@@ -2,6 +2,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#ifdef IOSVM_SEP_OPENSSL
+#include <openssl/crypto.h>
+#include <openssl/sha.h>
+#endif
 
 namespace iosvm {
 
@@ -36,6 +40,8 @@ inline KeyStoreLayout checkKeyStoreLayout(uint8_t selector, const uint8_t* data,
     if (contextBytes > UINT32_MAX - 3 || contextBytes > size - fixedBytes)
         return KeyStoreLayout::Invalid;
     const size_t resultOffset = size_t{4} + ((contextBytes + 3u) & ~3u);
+    // The protected context path transforms the body before field decoding.
+    if (contextBytes > 0x1c && (data[4 + 0x1c] & 1)) return KeyStoreLayout::Unknown;
     if (le32(data + resultOffset) != 0) return KeyStoreLayout::Invalid;
     const size_t blobLengthOffset = resultOffset + fieldsBeforeLength;
     const size_t blobOffset = blobLengthOffset + 4;
@@ -43,6 +49,32 @@ inline KeyStoreLayout checkKeyStoreLayout(uint8_t selector, const uint8_t* data,
     const size_t blobBytes = le32(data + blobLengthOffset);
     return blobBytes <= available && available - blobBytes < 4
         ? KeyStoreLayout::Valid : KeyStoreLayout::Invalid;
+}
+
+// Error-only dispatch for the empty virtual handle registry. Zero means
+// unsupported, never a successful reply. See docs/sep_real_firmware.md.
+inline int keyStoreRequestError(uint8_t selector, const uint8_t* data, size_t size) {
+    const auto layout = checkKeyStoreLayout(selector, data, size);
+    if (layout == KeyStoreLayout::Invalid) return -13;
+#ifdef IOSVM_SEP_OPENSSL
+    if (layout != KeyStoreLayout::Valid || size < 92 || data[0] != 72 || data[1] || data[2] || data[3])
+        return 0;
+    const auto* context = data + 4;
+    if (context[16] != 1 || context[17] || context[18] || context[19]) return -13;
+    // Clear v1: the last 56 context bytes and body are contiguous. The
+    // truncated digest checks integrity, not the identity of a caller.
+    unsigned char digest[SHA256_DIGEST_LENGTH];
+    if (!SHA256(context + 16, size - 20, digest)) return 0;
+    if (CRYPTO_memcmp(digest, context, 16) != 0) return -13;
+    bool hasCaller = false;
+    for (size_t i = 80; i < 88; ++i) hasCaller |= data[i] != 0;
+    if (!hasCaller) return -11;
+    // A nonzero session ID requires a separate session lookup.
+    for (size_t i = 32; i < 40; ++i)
+        if (context[i]) return 0;
+    if (selector == 4) return -3;
+#endif
+    return 0;
 }
 
 } // namespace iosvm
