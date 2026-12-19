@@ -122,7 +122,19 @@
 
 Rebuilt from the workflow IPSW with the signed SEP overlay and unmodified kernel. This is a newly provisioned VM identity, not recovery of a prior sandbox's private key. Cold boots of 175 and 155 seconds completed MKB_INIT, first provisioning and then loading the same 271-byte systembag.kb (SHA-256 `38b42d361c1e84542ecb8d8ae79eb1e2548b1fcca172fa498f53b88a6043f6e0`). A third 275-second boot retained that hash and reproduced Container Manager +0x7df4 = -1, +0x7e08 = 45. After shutdown the HFS catalog contained mobile, root, and root/Library/MobileContainerManager/containers.sqlite3 (ID 87, 4096 bytes). The effaceable namespace is provisioned by the VM; no synthetic Skey stash was added.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:3c44df21de6c81b828d065a72374cd2863cbab6914b4fb8547015200cf839ce4 -->
+
+## Protected boot — class D request before Container Manager
+
+Using the offline formatter on the stopped baseline, the SEP key and effaceable locker compared equal, and both fresh headers read `c0002100`. With timeout 480 (475 s internal shutdown), HFS created root EA 5.0 and mounted disk0s2 on /private/var with protect. During MKB_INIT, keybagd +0x24cc8 loaded the path; the thread opening /private/var/keybags/systembag.kb reached kernel 0x695467c with class 4 and inode 19. The 116-byte endpoint 0x12 selector 0x10 request (sequence 5) agreed at wire offsets 92 and 104. Catalog ID 19 identifies that regular file before and after boot. D-key operations 11 and 12 (decimal) succeeded first.
+
+Four timeout strikes at 80 s intervals followed. No 0x09 or completion of MKB_INIT. Container Manager's staging fcntl was never reached, no containers.sqlite3 existed after shutdown, and no backboardd main or swap begin/layer/end was observed. All 31 samples at 15 s intervals matched the baseline boot logo (SHA-256 `13ccf0a78b240d0c930ab767c6ca33a0451183af596ec0362aca889ff27c74c2`). The systembag hash still matched the unprotected boots.
+
 ## Protected Data format experiment
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
