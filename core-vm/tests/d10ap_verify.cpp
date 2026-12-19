@@ -6098,7 +6098,14 @@ int main() {
             assert(sep.decodeKeyStoreHeader(mappedRam, header));
             assert(header.sequence == seq && header.selector == 1 && !sep.irqAsserted());
         }
-        for (const uint64_t invalid : {captured | 0x8000ULL, captured | 0x1000000ULL,
+        constexpr auto lastFit = captured | (0x3f9cULL << 32);
+        assert(sep.write(0x4010, lastFit, 8) == Result::Unsupported);
+        assert(sep.decodeKeyStoreHeader(mappedRam, header));
+        assert(header.inputOffset == inputOffset + 0x3f9c);
+        assert(!sep.replyKeyStoreError(0) && !sep.replyKeyStoreError(-129));
+        assert(sep.replyKeyStoreError(-3) && sep.irqAsserted());
+        assert(sep.read(0x4038, 8) == 0xfd018412ULL && !sep.irqAsserted());
+        for (const uint64_t invalid : {lastFit | (1ULL << 32), captured | 0x8000ULL, captured | 0x1000000ULL,
                                        0x4001000000010412ULL}) {
             assert(sep.write(0x4010, invalid, 8) == Result::Unsupported);
             assert(!sep.decodeKeyStoreHeader(mappedRam, header) && !sep.irqAsserted());
@@ -6145,8 +6152,39 @@ int main() {
         assert(!validState(body.data(), 100)); // Request result must be zero.
         body[76] = 0;
         body[0] = 73;
-        assert(!validState(body.data(), 100)); // Wrong context size.
+        assert(!validState(body.data(), 100)); // Padded context shifts the minimum to 104.
         assert(!validState(body.data(), 99)); // Truncated metadata.
+        assert(validState(body.data(), 104));
+        body[80] = 1; // Shifted result.
+        assert(!validState(body.data(), 104));
+        body[80] = 0;
+        body[0] = 65; // 68 padded bytes, result at 72, blob count at 92.
+        body[92] = 3;
+        assert(validState(body.data(), 100));
+        assert(checkKeyStoreLayout(1, body.data(), 100) == KeyStoreLayout::Valid);
+        assert(checkKeyStoreLayout(3, body.data(), 88) == KeyStoreLayout::Valid);
+        body.fill(0);
+        assert(validState(body.data(), 28));
+        body[0] = body[1] = body[2] = body[3] = 0xff;
+        assert(!validState(body.data(), 28)); // Padding must not wrap to zero.
+        assert(keyStoreRequestError(4, body.data(), 28) == -13);
+        body.fill(0);
+        body[0] = 72;
+        body[32] = 1;
+        assert(keyStoreRequestError(4, body.data(), 100) == 0); // Protected body.
+#ifdef IOSVM_SEP_OPENSSL
+        body[32] = 0;
+        body[20] = 1;
+        body[80] = 1;
+        // Python hashlib.sha256(body[20:100]).digest()[:16].
+        const uint8_t tag[] = {0x3c,0x4b,0xac,0xdd,0x11,0x28,0xba,0x15,
+                               0x46,0xbb,0x07,0xf1,0x8d,0x25,0x8d,0xb5};
+        std::memcpy(body.data() + 4, tag, sizeof(tag));
+        assert(keyStoreRequestError(4, body.data(), 100) == -3);
+        assert(keyStoreRequestError(1, body.data(), 100) == 0);
+        body[88] ^= 1;
+        assert(keyStoreRequestError(4, body.data(), 100) == -13);
+#endif
     }
 
     // Part Z: I2C SMSTA is write-1-to-clear; echoing the driver's clear mask back panicked
