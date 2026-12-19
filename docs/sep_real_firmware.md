@@ -1,6 +1,6 @@
 <!-- coderabbit-ai-generated:v1 -->
 
-<!-- coderabbit-ai-generated-section:v1:0edf3185cf1465561a1b416a89349a1ff703d084d67b9b2cccb422bd31760f76 -->
+<!-- coderabbit-ai-generated-section:v1:aa5be4339d264c5adb047110f20dd8304518efef1829354383d02b1a9b6dab3f -->
 
 # D10AP SEP firmware — iOS 11.4.1 (15G77)
 
@@ -130,5 +130,20 @@ Last 15 UART lines:
 [06:48:40.716] [UNMAPPED_MMIO_WR] pa=0x600014104 sz=4 val=0x3 pc=0xfffffff0069c0fe0
 [06:48:40.716] [UNMAPPED_MMIO_WR] pa=0x600014100 sz=4 val=0x3 pc=0xfffffff0069c0fe4
 ```
+
+## Restore provisioning phase 1: exact successful sequence
+
+These are 15G77 restore ramdisk file offsets, except for the stated SEPOS and AP mappings. This is static analysis, not a trace of a successful restore.
+
+| Step | Evidence |
+|---|---|
+| Restore preparation | `restored_external+0x1d4e8` selects `/mnt2`. At `+0x1d500` it calls MKBDeviceObliterateClassDKey; only zero proceeds to creation. This is part of the restore flow, not a normal boot operation. |
+| Check for an existing bag | `restored_external+0x1d5a0–0x1d5a8` calls MKBKeyBagCreateSystem(NULL, "/mnt2"). In MobileKeyBag, `0x68f8–0x6938` constructs and stats `/mnt2/keybags/systembag.kb`. A successful stat exits with −4 (0x696c–0x6988); restored_external accepts −4 as already present (0x1d5ac–0x1d5c4). |
+| Create with no passcode | MobileKeyBag `0x698c–0x69a0` passes a null passcode, length zero and type/flags argument zero to aks_create_bag. This sends IOKit method 2 at `0x1b094/0x1b0b0`. The AP selects SKS 1 (unslid `0x695d720`, convention in [sep_0x12.md](sep_0x12.md)); SEPOS wrapper `0xfe7f8` invokes `0x110100`. |
+| Save the resulting handle | MobileKeyBag `0x69ac–0x69c0` calls KBSaveSystemBagHandle. `0x1fc0` calls aks_save_bag (IOKit method 3 at `0x1b51c/0x1b53c`). The AP save wrapper selects SKS 2 at unslid `0x695d7dc`. SEPOS table entry `0x151080` points to wrapper `0xfea22`, which calls handle lookup and serialization at `0x10f196–0x10f1a6`. MobileKeyBag puts returned bytes in the KeyBagKeys field (`0x1ffc–0x2008`), writes a `.writing` sibling, and renames it to the final bag file (`0x1804–0x1860`). |
+| Set, map, release | MobileKeyBag `0x69cc–0x69dc` calls aks_set_system with zero options and a null/zero passcode (method 5 at `0x1be3c/0x1be58`). After success, `0x69e4` calls KBMapDeviceBag for the target volume (mapping is conditional on filesystem data protection, `0x3d14–0x3d20`); `0x69f0` calls aks_unload_bag on the temporary handle (method 4 at `0x1b3bc/0x1b3d8`). |
+| Continue restore | `restored_external+0x1d5c4–0x1d5d4` calls the filesystem bootstrap routine for `/mnt2` and checks its return. |
+
+The create call is explicitly passcode free and the successful save produces the bag file expected at normal boot. The helper does not explicitly call an unlock operation and unloads its temporary handle. This sequence does not prove an unlocked or “been unlocked” flag after a cold boot, or promise that normal boot's first state query succeeds before the saved bag is loaded.
 
 <!-- /coderabbit-ai-generated:v1 -->
