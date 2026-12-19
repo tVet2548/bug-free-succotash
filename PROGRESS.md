@@ -16,7 +16,21 @@
 
 <!-- coderabbit-ai-generated-section:v1:043a71721255a07740874ea15e12e661ca757932e6bd3679f02cf93d3d5018d3 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:cd416fdd3d35c96fda71bca6330c36e3af0105fd220b7c1a66e9d80699e1d0e6 -->
+
 # SEP progress
+
+## Phase 4: Exercise SKS framing and reproduce MKB_INIT on 15G77
+
+- Done / Verified: Native regression, key tests and 120s bounded runner; see docs/boot_results.md.
+- Blocked / UNVERIFIED: Last UART line 302 unsupported selector 4, no reply. Mount and SpringBoard unconfirmed.
+- In progress / Next steps: Record reference data requirements.
+- Latest commit entering phase: 3de5a83a2928eca4c7d5340d830dbbe7de742642
+
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Phase 3: Validate proven SKS request shapes for selectors 1, 3 and 4
 

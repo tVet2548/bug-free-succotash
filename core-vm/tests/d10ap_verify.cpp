@@ -6092,6 +6092,12 @@ int main() {
         assert(sep.decodeKeyStoreHeader(mappedRam, header));
         assert(header.sequence == 1 && header.selector == 4 && header.inputBytes == 100);
         assert(header.inputOffset == inputOffset && header.outputOffset == outputOffset);
+        for (unsigned seq = 0; seq < 256; ++seq) {
+            const uint64_t word = 0x0064000000000112ULL | (uint64_t{seq} << 16);
+            assert(sep.write(0x4010, word, 8) == Result::Unsupported);
+            assert(sep.decodeKeyStoreHeader(mappedRam, header));
+            assert(header.sequence == seq && header.selector == 1 && !sep.irqAsserted());
+        }
         for (const uint64_t invalid : {captured | 0x8000ULL, captured | 0x1000000ULL,
                                        0x4001000000010412ULL}) {
             assert(sep.write(0x4010, invalid, 8) == Result::Unsupported);
@@ -6114,6 +6120,18 @@ int main() {
         };
         body[0] = 72;
         assert(validState(body.data(), 100));
+        assert(checkKeyStoreLayout(1, body.data(), 100) == KeyStoreLayout::Valid);
+        assert(checkKeyStoreLayout(3, body.data(), 92) == KeyStoreLayout::Valid);
+        assert(checkKeyStoreLayout(3, body.data(), 100) == KeyStoreLayout::Invalid);
+        assert(checkKeyStoreLayout(2, body.data(), 100) == KeyStoreLayout::Unknown);
+        for (size_t n = 0; n < 100; ++n)
+            assert(checkKeyStoreLayout(1, body.data(), n) == KeyStoreLayout::Invalid);
+        for (unsigned n = 0; n < 256; ++n) {
+            body[88] = static_cast<uint8_t>(n);
+            const auto expected = n >= 5 && n <= 8 ? KeyStoreLayout::Valid : KeyStoreLayout::Invalid;
+            assert(checkKeyStoreLayout(3, body.data(), 100) == expected);
+        }
+        body[88] = 0;
         body[96] = 3;
         assert(validState(body.data(), body.size()));
         assert(!validState(body.data(), 103)); // Missing padding.
