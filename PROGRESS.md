@@ -98,7 +98,19 @@
 
 <!-- coderabbit-ai-generated-section:v1:6d45d301da217684301f98350633919c722c9eebd5ed1689869d447c541ca5fa -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:4f0fd1d340fda72a0bc64abb26586e45f2d684d2e60ae6f3b83a6aeeb4675ec2 -->
+
+## Filesystem key dependency (4b79742)
+
+[15G77 selector evidence](docs/sep_real_firmware.md#filesystem-key-requests-on-15g77). Stop before formatting: the assumed existing system-bag class keys are absent. In core-vm/include/virtual_system_bag.h, create (73–86) encrypts one 32-byte secret, load (94–105) authenticates it, and both cleanse the plaintext. There are no class records, class lookup, derivation or per-class availability checks. processDKey (133 onward) instead uses the device identity with a D-key locker label. Using this same key across protection classes would lose their separation.
+
+Next dependency: establish class-key lifecycle and persistence within VirtualSystemBag, preserving identity and bag compatibility. Confirm the selected wrap variant and test separation across classes, bags and restarts before enabling bit 30. No new runtime run. Skey is a stash locker with no verified restore provisioning; Container Manager creates its own database.
+
 ## Data Protection scope decision (6597f60)
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 Stop before reformatting. Both retained HFS+ headers lack bit 30. [Mount evidence and conversion limits](docs/backboardd_launch.md#hfs-protection-gate-on-15g77). Directory class assignment and durable regular-file encryption have different requirements. In Apple's [cp_new](https://github.com/apple-oss-distributions/hfs/blob/hfs-407.30.1/core/hfs_cprotect.c#L2370), directories need no file key, but normal protected files require raw and wrapped keys from [AKS filesystem services](https://github.com/apple-oss-distributions/hfs/blob/hfs-407.30.1/core/hfs_iokit.cpp#L272-L298).
 
