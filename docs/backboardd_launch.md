@@ -10,7 +10,19 @@
 
 <!-- coderabbit-ai-generated-section:v1:9ec1b06f1e88e9399cf6acd3777dbc590b601dffb0c521e8cbfd75260cada46a -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:6efc2f94a7e6bb5e8111c5d6e095bae05fa9afad4db8ddefa2bbd0d21d1b047a -->
+
+## Container RPC and exit validation
+
+The full native boot (480 s timeout, 475 s internal stop) ran 16,089,071,616 instructions. Nine successful RPC returns were followed by nine signal 9 exits. Three display opens and 11 IOSurfaceCreate calls occurred. No backboardd main, SwapBegin, layer submission or SwapEnd was observed. All 31 sampled frames matched the boot image.
+
+The targeted 220 s cold boot recorded the exec reasons above. Its 14 samples matched the same SHA-256 (13ccf0a78b240d0c930ab767c6ca33a0451183af596ec0362aca889ff27c74c2). Sampling cannot exclude changes between observations. Data/keybags/systembag.kb had SHA-256 930f70ef9b3925a92a4d855bf205985ac1557182d49d4fe9da87758f037fb6d9 before and after both boots. The probes were temporary; both runs used the same persistent volume.
+
 ## Why the launch exits
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 The repeat captured three /usr/libexec/backboardd attempts (59, 90, 99). All returned x0=0 from the container RPC. For PID 59, the reply send at 11:09:52.267 preceded the return at .272. At .318 XNU created a reason with namespace 9, code 8 and sent SIGKILL. The same reason pointer reached exit at .326 with status 9. This happened during exec, before main. It explains the retries without a missing reply or watchdog timeout.
 
