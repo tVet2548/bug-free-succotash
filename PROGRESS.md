@@ -56,7 +56,19 @@
 
 <!-- coderabbit-ai-generated-section:v1:4acce875e669469f8d4dc43ba95f544000f92fa9ae81cdb1afe258a31d817175 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:e05b472c3df278148f7f3676173e29f92d13249059a035cae76e5f13e14f77f8 -->
+
 # SEP progress
+
+## 15G77 D-key and backboardd launch (561cefa, 1982ba7)
+
+Native OpenSSL and focused storage tests passed. An HFS catalog split moved systembag.kb to another leaf; the reader now follows the live leaf chain. Same authenticated bag through four 480 s tests. SKS 0x0b generates a D-key. Its initial success exposed a fatal NSID 6 locker write, fixed with persistent effaceable storage and 0x0c load. See [firmware evidence](docs/sep_real_firmware.md). Preserve sep-state as a unit. Test a cold boot of the now-populated generation-2 locker next.
+
+SpringBoard reached main. No new sampled pixels. [Live stack evidence](docs/display_path.md): backboardd's xpcproxy was waiting on Sandbox's Container Manager RPC; Container Manager was sleeping in AppleKeyStore before selector 0x19. Trace the +0x111 readiness setters and DataMigration user-client method 34's Skey read (0xe00002f0). No demonstrated backboardd main, swap, or reason to change the GPU or gas gauge.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## 15G77 set_env and framebuffer check
 
