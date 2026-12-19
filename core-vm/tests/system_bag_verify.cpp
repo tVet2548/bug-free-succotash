@@ -51,6 +51,14 @@ int main() {
     SHA256(reply+20, length-20, replyDigest);
     assert(!std::memcmp(reply+4, replyDigest, 16));
     assert(reply[76] == 0 && reply[77] == 0 && reply[78] == 0 && reply[79] == 0);
+    assert(call(0x0b, 92) == -13 && !length);
+    assert(call(0x0b, 88) == 0 && length == 124 && reply[80] == 40);
+    SHA256(reply+20, length-20, replyDigest);
+    assert(!std::memcmp(reply+4, replyDigest, 16));
+    VirtualSystemBag::WrappedDKey first{};
+    std::memcpy(first.data(), reply+84, first.size());
+    assert(call(0x0b, 88) == 0 && length == 124);
+    assert(std::memcmp(first.data(), reply+84, first.size()) != 0);
     VirtualSystemBag::Blob original{};
     assert(bag.save(VirtualSystemBag::system, original) && original == blob);
     auto plist = bag.encode(blob);
@@ -70,6 +78,19 @@ int main() {
     assert(volume.open(path, true, init, reload));
     VirtualSystemBag::Blob saved{};
     assert(loaded.save(VirtualSystemBag::system, saved) && saved == blob);
+    // Simulate catalog growth: the bag has moved to the next linked leaf.
+    uint8_t leaf[bag_volume::node]{};
+    const auto firstLeaf = bag_volume::catalog + sizeof(leaf);
+    assert(volume.read(firstLeaf, leaf, sizeof(leaf)));
+    bag_volume::put(leaf+4, 1);
+    assert(volume.write(firstLeaf+sizeof(leaf), leaf, sizeof(leaf)));
+    std::memset(leaf, 0, sizeof(leaf));
+    leaf[8] = 0xff;
+    bag_volume::put(leaf, 2);
+    assert(volume.write(firstLeaf, leaf, sizeof(leaf)));
+    loaded.reset();
+    assert(volume.open(path, true, init, reload));
+    assert(loaded.save(VirtualSystemBag::system, saved) && saved == blob && creates == 1);
     loaded.reset();
     key[1]++;
     assert(!volume.open(path, true, init, reload));

@@ -228,7 +228,23 @@ For the clear v1/no-session, mode 1, zero auxiliary fields subset, the VM stores
 
 The guest sent exactly 1128 bytes: context 72, clear/no session, count 1036, version 1, mode 1 and zero flags/tail. Current process from XNU `current_proc` at `0xfffffff007508a98` and `proc_selfname` at `0xfffffff00743dde8` yielded PID 97 and the 16-character prefix `com.apple.datami`. The IPSW contains the matching DataMigration.framework/XPCServices/com.apple.datamigrator.xpc/com.apple.datamigrator executable. SpringBoard's entry ran in a different address space.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:a06c2c25ca68ce5ae3fea31756606e94a8800b1d889daf1cfa4f9bd07d5fa46e -->
+
 The AP LR chain (subtract `0xfffffff000000000`) was `0x69600dc → 0x6957b78 → 0x695559c → 0x69553d4 → 0x695a440 → 0x695cc74`. In particular `0x695a43c` calls the routine containing `init_d_key`'s environment setup and `0x6957b74` calls the selector wrapper. The VM queued success for 0x2a at offset +396 s. The guest immediately proceeded, logging that the D-key locker did not exist and that it was initializing the D-key, then sent 88-byte selector 0x0b (sequence 8). Its SEPOS table entry is at `0x1511c4`; wrapper `0x100034` branches to `0x110652`. The request remains unsupported; this trace does not establish its impact on UI readiness.
+
+## SKS 0x0b: create D-key for the locker (15G77)
+
+Kernelcache string offsets 0x96c1c1 and 0x96c218 identify init_d_key and “Initialize d_key.” The latter is printed at AP 0x6957ccc–0x6957cd4 (omit 0xfffffff000000000). The call at 0x6957cf4 passes caller 1 to 0x695e150; 0x695e1b8 selects 11. The caller copies at most 64 bytes at 0x6957d04–18 and calls the locker writer at 0x6957d5c. The earlier 0x6955434 call selects 0x14, not 0x0b.
+
+SEPOS payload slot 0x1511c4 has object size 92, codec 0xffeb6, wrapper 0x100034. At 0xfff86–0xfffb6 the codec selects u64 input or counted output. AP table file offset 0x1b5f600 points to 0x6963a18; see 0x6963b20–40 and 0x6963b90–a8. Clear v1 request: counted 72-byte context, zero result at +76, caller at +80 (88 total). Wrapper 0x10003e–7e enforces zero result, nonzero caller and context validation. Response: refreshed context, zero result, u32 count 40 at +80 and wrapped bytes at +84 (124 total).
+
+At 0x11066e–90 the service clears validity and fills 32 bytes via the random callback (0x10c216). At 0x110696 it calculates (32+15)&~7 = 40, allocates, then calls 0x10dff8 with callback VA 0x2a7ad at 0x1106be. The null-object, non-null callback path at 0x10e070, 0x10e0d0–108 and 0x10e2d0 reaches the wrap routine 0x11d38e described above. It publishes the buffer and length and marks the volatile key valid at 0x1106ca–dc; allocation/wrap failure yields −1 at 0x110700–08.
+
+The VM uses OpenSSL AES key wrap and derives a VM-only wrapping key with HMAC-SHA256 from the persistent virtual SEP identity and a D-key-specific label. This models the opaque output, not Apple's hardware key source. The generated D-key lives in the backend until reset or replacement. No system bag rewrite, persistent locker emulation or corresponding unwrap is implied.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 

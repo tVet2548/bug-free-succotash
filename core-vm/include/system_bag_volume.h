@@ -116,24 +116,41 @@ inline bool install(int fd, const VirtualSystemBag::Plist& plist) {
 // Resolve the file record again on cold boot. Fail closed if a catalog
 // split, relocation or replacement makes the seed layout unrecognizable.
 inline bool reload(int fd, VirtualSystemBag& bag, const VirtualSepKey& key) {
+    // The guest can split the seed catalog. Walk its live leaf chain,
+    // bounded by the original contiguous catalog extent (no overflow extents).
+    uint8_t header[40];
+    uint8_t extent[8];
+    if (pread(fd,extent,sizeof(extent),1024+288) != sizeof(extent) ||
+        get(extent) != catalog/4096 || get(extent+4) != 1024 ||
+        pread(fd,header,sizeof(header),catalog) != sizeof(header) ||
+        header[8] != 1 || get(header+32,2) != node) return false;
+    const auto nodes = get(header+36);
+    if (!nodes || nodes > 1024*4096/node) return false;
+    auto index = get(header+24);
+    uint32_t prev = 0;
     uint8_t leaf[node];
-    if (pread(fd, leaf, node, catalog+node) != node || leaf[8] != 0xff) return false;
-    const unsigned count = get(leaf+10,2);
-    if (count >= node/2) return false;
     uint8_t target[32]{};
     put(target,30,2);
     put(target+2,18);
     name(target+6,"systembag.kb");
-    for (unsigned i=0; i<count; ++i) {
-        unsigned pos = get(leaf+node-2*(i+1),2);
-        if (pos > node-280 || memcmp(leaf+pos,target,sizeof(target))) continue;
-        auto* record = leaf+pos+32;
-        VirtualSystemBag::Plist plist{};
-        if (get(record,2)!=2 || get(record+8)!=19 || get(record+88)!=0 ||
-            get(record+92)!=plist.size() || get(record+104)!=block ||
-            get(record+108)!=1) return false;
-        return pread(fd,plist.data(),plist.size(),block*4096)==ssize_t(plist.size()) &&
-               bag.restore(key,plist);
+    for (uint32_t visited = 0; index && visited < nodes; ++visited) {
+        if (index >= nodes || pread(fd,leaf,node,catalog+index*node) != node ||
+            leaf[8] != 0xff || get(leaf+4) != prev) return false;
+        const unsigned count = get(leaf+10,2);
+        if (count >= node/2) return false;
+        for (unsigned i=0; i<count; ++i) {
+            unsigned pos = get(leaf+node-2*(i+1),2);
+            if (pos > node-280 || memcmp(leaf+pos,target,sizeof(target))) continue;
+            auto* record = leaf+pos+32;
+            VirtualSystemBag::Plist plist{};
+            if (get(record,2)!=2 || get(record+8)!=19 || get(record+88)!=0 ||
+                get(record+92)!=plist.size() || get(record+104)!=block ||
+                get(record+108)!=1) return false;
+            return pread(fd,plist.data(),plist.size(),block*4096)==ssize_t(plist.size()) &&
+                   bag.restore(key,plist);
+        }
+        prev = index;
+        index = get(leaf);
     }
     return false;
 }

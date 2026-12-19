@@ -23,6 +23,7 @@ inline KeyStoreLayout checkKeyStoreLayout(uint8_t selector, const uint8_t* data,
         case 4: // state (0x69629e4)
             fieldsBeforeLength = 20; // result, u64, two u32
             break;
+        case 0x0b: // new D-key (0x6963a18)
         case 0x1b: // caller cleanup: result and u64 only
             fieldsBeforeLength = 8;
             break;
@@ -49,7 +50,7 @@ inline KeyStoreLayout checkKeyStoreLayout(uint8_t selector, const uint8_t* data,
     // The protected context path transforms the body before field decoding.
     if (contextBytes > 0x1c && (data[4 + 0x1c] & 1)) return KeyStoreLayout::Unknown;
     if (le32(data + resultOffset) != 0) return KeyStoreLayout::Invalid;
-    if (selector == 0x1b) return size == resultOffset + 12 ? KeyStoreLayout::Valid : KeyStoreLayout::Invalid;
+    if (selector == 0x0b || selector == 0x1b) return size == resultOffset + 12 ? KeyStoreLayout::Valid : KeyStoreLayout::Invalid;
     if (selector == 2) return size == resultOffset + 16 ? KeyStoreLayout::Valid : KeyStoreLayout::Invalid;
     const size_t blobLengthOffset = resultOffset + fieldsBeforeLength;
     const size_t blobOffset = blobLengthOffset + 4;
@@ -89,11 +90,18 @@ inline int keyStoreRequestError(uint8_t selector, const uint8_t* data, size_t si
         return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
     };
     const uint64_t caller = word(data + 80) | (uint64_t{word(data + 84)} << 32);
-    const auto handle = selector == 0x1b ? 0 : word(data + 88);
+    const auto handle = size >= 92 ? word(data + 88) : 0;
     uint8_t response[148]{};
     std::memcpy(response, data, 76);
     size_t bytes = 84;
-    if (selector == 0x2a) {
+    if (selector == 0x0b) {
+        // 0xfffa2: counted response following the result, no caller echo.
+        VirtualSystemBag::WrappedDKey wrapped{};
+        if (!bag->createDKey(*key, wrapped)) return -1;
+        response[80] = wrapped.size();
+        std::memcpy(response+84, wrapped.data(), wrapped.size());
+        bytes = 84 + wrapped.size();
+    } else if (selector == 0x2a) {
         // SKS stores a runtime setting. This operation does not open,
         // provision, wrap, or change the persisted system bag.
         if (handle != 0x40c || word(data+92) != 1) return -10;

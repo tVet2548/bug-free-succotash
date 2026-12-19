@@ -4,6 +4,7 @@
 #include "virtual_sep_key.h"
 #include <openssl/evp.h>
 #include <openssl/rand.h>
+#include <openssl/hmac.h>
 #include <cstring>
 
 namespace iosvm {
@@ -18,7 +19,33 @@ public:
     static constexpr uint32_t system = 0;
 
     bool active() const { return active_; }
-    void reset() { active_ = false; owner_ = 0; blob_ = {}; environmentMode_ = 0; }
+    ~VirtualSystemBag() { OPENSSL_cleanse(dKey_.data(), dKey_.size()); }
+    void reset() {
+        OPENSSL_cleanse(dKey_.data(), dKey_.size());
+        active_ = false; owner_ = 0; blob_ = {}; environmentMode_ = 0;
+    }
+
+    // SKS 0x110652: generate a new volatile D-key, export only its wrap.
+    // The wrapping key is VM-specific, separated from the bag encryption key.
+    using WrappedDKey = std::array<uint8_t, 40>;
+    bool createDKey(const VirtualSepKey& key, WrappedDKey& out) {
+        static constexpr unsigned char label[] = "iosvm/D-key/locker/v1";
+        VirtualSepKey kek{}, candidate{};
+        EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+        if (!ctx) return false;
+        EVP_CIPHER_CTX_set_flags(ctx, EVP_CIPHER_CTX_FLAG_WRAP_ALLOW);
+        int n = 0, tail = 0;
+        const bool ok = RAND_priv_bytes(candidate.data(), candidate.size()) == 1 &&
+            HMAC(EVP_sha256(), key.data(), key.size(), label, sizeof(label)-1, kek.data(), nullptr) &&
+            EVP_EncryptInit_ex(ctx, EVP_aes_256_wrap(), nullptr, kek.data(), nullptr) == 1 &&
+            EVP_EncryptUpdate(ctx, out.data(), &n, candidate.data(), candidate.size()) == 1 &&
+            n == int(out.size()) && EVP_EncryptFinal_ex(ctx, out.data()+n, &tail) == 1 && tail == 0;
+        EVP_CIPHER_CTX_free(ctx);
+        if (ok) dKey_ = candidate;
+        OPENSSL_cleanse(candidate.data(), candidate.size());
+        OPENSSL_cleanse(kek.data(), kek.size());
+        return ok;
+    }
 
     bool setEnvironment(uint32_t mode) {
         // Only the observed D10 CPX mode is modeled. No hardware key
@@ -95,6 +122,7 @@ public:
 
 private:
     uint64_t owner_ = 0;
+    VirtualSepKey dKey_{};
     uint32_t environmentMode_ = 0;
     bool active_ = false;
     Blob blob_{};
