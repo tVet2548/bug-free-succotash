@@ -44,7 +44,37 @@ def check_trace(trace: str) -> None:
     # The test init runs earlier modes before mode 3. Do not use any of
     # their events to complete a missing step in the thread pointer run.
     start = starts[0] if starts else 0
+    detailed = any(" pc=" in line or " result=" in line for line in lines[start:])
+    base = None
+    replies = {"task_self_trap resume": " result=0x1", "mach_reply_port resume": " result=0x2",
+               "thread_selfid resume": " result=0x1 x1=0x0 carry=0"}
     for index, (label, pattern) in enumerate(EXPECTED, start):
+        if detailed and "trap: x16=" in pattern:
+            pattern += rf" pc=({ADDRESS})" + "".join(
+                rf" x{i}=(0x[0-9a-f]{{1,16}})" for i in range(8))
+            match = re.fullmatch(pattern, lines[index]) if index < len(lines) else None
+            if not match:
+                raise ValueError(f"expected {label} registers")
+            pc, *args = (int(value, 16) for value in match.groups())
+            offset = int(lines[index].split("dyld+")[1].split()[0], 16)
+            if base is None:
+                base = pc - offset
+            if base <= 0 or pc - offset != base:
+                raise ValueError("inconsistent dyld PC")
+            if label == "thread pointer call":
+                if args[3] != 2:
+                    raise ValueError("unexpected thread pointer subcode")
+                thread_base = args[0]
+            if label == "csops":
+                if args[:2] != [0, 0] or args[3] != 4:
+                    raise ValueError("unexpected csops arguments")
+                output = args[2]
+        if detailed:
+            pattern += replies.get(label, "")
+            if label == "thread pointer resume":
+                pattern = pattern.replace(ADDRESS, hex(thread_base))
+            if label == "csops status operands":
+                pattern = pattern.replace(ADDRESS, hex(output))
         if index >= len(lines) or re.fullmatch(pattern, lines[index]) is None:
             raise ValueError(f"line {index + 1}: expected {label}")
     if len(lines) != start + len(EXPECTED):

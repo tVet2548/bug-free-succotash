@@ -362,9 +362,13 @@ static bool decode_stop(pid_t child, const struct image *dyld, const char *label
         !exec_contains(*dyld, r.pc - 4, 4) ||
         u32((const uint8_t *)(uintptr_t)(r.pc - 4)) != 0xd4001001u)
         fail("syscall stop is not a Darwin SVC in dyld");
-    printf("%s trap: x16=%" PRId64 " (%" PRId32 ") x8=%" PRIu64 " dyld+%#" PRIx64 "\n",
+    printf("%s trap: x16=%" PRId64 " (%" PRId32 ") x8=%" PRIu64 " dyld+%#" PRIx64,
            label, (int64_t)r.regs[16], (int32_t)r.regs[16], (uint64_t)r.regs[8],
            (uint64_t)(r.pc - 4 - dyld->base));
+    printf(" pc=%#" PRIx64, (uint64_t)(r.pc - 4));
+    for (unsigned i = 0; i < 8; ++i)
+        printf(" x%u=0x%" PRIx64, i, (uint64_t)r.regs[i]);
+    putchar('\n');
     *regs = r;
     return true;
 }
@@ -404,8 +408,12 @@ static void reply_and_step(pid_t child, struct image dyld, struct user_pt_regs r
     r = read_regs(child);
     if (si.si_code != TRAP_TRACE || r.pc == resumed_at || !exec_contains(dyld, r.pc, 4))
         fail("dyld resume did not produce a single-step stop in its text");
-    printf("PASS: %s returned guest %s %" PRIu64 "; dyld executed its next instruction\n",
+    printf("PASS: %s returned guest %s %" PRIu64 "; dyld executed its next instruction",
            trap_name, bsd ? "thread ID" : "port", value);
+    printf(" result=0x%" PRIx64, (uint64_t)returned.regs[0]);
+    if (bsd) printf(" x1=0x%" PRIx64 " carry=%u", (uint64_t)returned.regs[1],
+                    (unsigned)!!(returned.pstate & carry));
+    putchar('\n');
 }
 
 static void describe_next_message(pid_t child, struct user_pt_regs r, uint32_t reply_port) {

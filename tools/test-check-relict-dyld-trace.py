@@ -44,6 +44,23 @@ class TraceTests(unittest.TestCase):
         wrapped = "mode=0\nRelict probe guest wait status: 0\nmode=3\n" + TRACE
         self.check(wrapped.replace("\n", "\r\n"), 0, "unanswered csops status query")
 
+    def test_register_evidence(self):
+        lines = TRACE.splitlines()
+        for i in (2, 4, 6, 8, 11):
+            pc = 0x100000 + int(lines[i].split("dyld+")[1], 16)
+            args = {8: [0x3000, 0, 0, 2], 11: [0, 0, 0x4000, 4]}.get(i, [0] * 4)
+            lines[i] += f" pc={pc:#x}" + "".join(
+                f" x{j}={x:#x}" for j, x in enumerate(args + [0] * 4))
+        lines[3] += " result=0x1"
+        lines[5] += " result=0x2"
+        lines[7] += " result=0x1 x1=0x0 carry=0"
+        trace = "\n".join(lines)
+        self.check(trace, 0, "unanswered csops")
+        self.check(trace.replace("pc=0x12ec28", "pc=0x12ec24"), 1, "inconsistent dyld PC")
+        self.check(trace.replace(" x7=0x0", "", 1), 1, "expected task_self_trap registers")
+        self.check(trace.replace("carry=0", "carry=1"), 1, "expected thread_selfid resume")
+        self.check(trace.replace("x2=0x4000", "x2=0x5000"), 1, "expected csops status operands")
+
     def test_rejects_truncated_or_reordered_events(self):
         self.check(TRACE[:TRACE.index("csops operands")], 1, "expected csops status operands")
         self.check(TRACE[:TRACE.index("[")], 1, "expected guest shutdown")
