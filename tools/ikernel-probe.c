@@ -6,6 +6,7 @@
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -17,22 +18,42 @@
 #define DARWIN_GETPID 20
 #define PROBE_RETURN 12345
 #define PROBE_TAG 42
+#define DARWIN_ENOSYS 78
+#define ARM64_CARRY (1UL << 29)
 #define SYS_SECCOMP_CODE 1
 
+static _Alignas(16) unsigned char signal_stack[64 * 1024];
 static volatile sig_atomic_t observed;
+static volatile sig_atomic_t handling;
 
 static void trap(int signo, siginfo_t *info, void *opaque) {
     ucontext_t *context = opaque;
-    if (signo == SIGSYS && info->si_code == SYS_SECCOMP_CODE &&
+    volatile unsigned char frame = 0;
+    uintptr_t offset = (uintptr_t)&frame - (uintptr_t)signal_stack;
+    // SIGSYS is masked during this handler; reject any duplicate entry too.
+    if (handling || observed != 0) {
+        observed = -1;
+        context->uc_mcontext.regs[0] = DARWIN_ENOSYS;
+        context->uc_mcontext.regs[1] = 0;
+        context->uc_mcontext.pstate |= ARM64_CARRY;
+        return;
+    }
+    handling = 1;
+    if (offset < sizeof(signal_stack) && signo == SIGSYS && info->si_code == SYS_SECCOMP_CODE &&
         info->si_errno == PROBE_TAG && info->si_arch == AUDIT_ARCH_AARCH64 &&
         info->si_syscall == __NR_getpid &&
         context->uc_mcontext.regs[16] == DARWIN_GETPID) {
         observed = 1;
         context->uc_mcontext.regs[0] = PROBE_RETURN;
+        context->uc_mcontext.regs[1] = 0;
+        context->uc_mcontext.pstate &= ~ARM64_CARRY;
     } else {
         observed = -1;
-        context->uc_mcontext.regs[0] = (unsigned long)-ENOSYS;
+        context->uc_mcontext.regs[0] = DARWIN_ENOSYS;
+        context->uc_mcontext.regs[1] = 0;
+        context->uc_mcontext.pstate |= ARM64_CARRY;
     }
+    handling = 0;
 }
 
 static long issue_svc(void) {
@@ -53,10 +74,24 @@ int main(void) {
     printf("Android=%s SDK=%s kernel=%s\n", release, sdk, kernel_release);
     fflush(stdout);
 
-    struct sigaction sa = {.sa_sigaction = trap, .sa_flags = SA_SIGINFO};
+    stack_t stack = {.ss_sp = signal_stack, .ss_size = sizeof(signal_stack)};
+    if (sigaltstack(&stack, NULL) == -1) {
+        printf("FAIL: sigaltstack: %s\n", strerror(errno));
+        return 1;
+    }
+    struct sigaction sa = {.sa_sigaction = trap, .sa_flags = SA_SIGINFO | SA_ONSTACK};
     sigemptyset(&sa.sa_mask);
+    sigaddset(&sa.sa_mask, SIGSYS);
     if (sigaction(SIGSYS, &sa, NULL) == -1) {
         printf("FAIL: sigaction: %s\n", strerror(errno));
+        return 1;
+    }
+
+    sigset_t unblocked;
+    sigemptyset(&unblocked);
+    sigaddset(&unblocked, SIGSYS);
+    if (sigprocmask(SIG_UNBLOCK, &unblocked, NULL) == -1) {
+        printf("FAIL: sigprocmask: %s\n", strerror(errno));
         return 1;
     }
 
@@ -85,6 +120,6 @@ int main(void) {
         printf("FAIL: SIGSYS observation=%d return=%ld\n", observed, result);
         return 1;
     }
-    puts("PASS: SIGSYS saw Darwin x16 and restored x0");
+    puts("PASS: SIGSYS used the alternate stack, saw Darwin x16 and restored x0");
     return 0;
 }

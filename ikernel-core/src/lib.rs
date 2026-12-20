@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 use core_sandbox::vfs::normalize_guest_path;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub const GUEST_BASE: u64 = 0x10000;
@@ -32,6 +32,49 @@ pub enum Outcome {
     Exited,
 }
 
+pub const DARWIN_ENOSYS: u32 = 78;
+pub const DARWIN_EPERM: u32 = 1;
+pub const ARM64_CARRY: u64 = 1 << 29;
+const KERN_INVALID_ARGUMENT: u32 = 4;
+
+// Known privileged BSD operations in the scoped XNU table. Fall-through for
+// any other unimplemented selector is fail-closed as well.
+const PRIVILEGED: &[i32] = &[
+    23, 50, 51, 55, 61, 80, 85, 122, 140, 159, 167, 181, 182, 183, 351, 359, 424, 439, 518, 526,
+    527,
+];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Arm64Reply {
+    Bsd { x0: u64, x1: u64, pstate: u64 },
+    Mach { x0: u64 },
+    Stop,
+}
+
+impl Outcome {
+    /// BSD writes x0/x1 and only updates carry. Mach writes x0 only.
+    /// A stopped guest has no register reply and cannot resume.
+    pub fn arm64_reply(self, pstate: u64) -> Arm64Reply {
+        let bsd = |x0, error| Arm64Reply::Bsd {
+            x0,
+            x1: 0,
+            pstate: (pstate & !ARM64_CARRY) | if error { ARM64_CARRY } else { 0 },
+        };
+        match self {
+            Self::BsdOk(value) => bsd(value, false),
+            Self::BsdError(errno) => bsd(u64::from(errno), true),
+            Self::Mach(value) => Arm64Reply::Mach {
+                x0: u64::from(value),
+            },
+            Self::Unsupported(number) if number < 0 => Arm64Reply::Mach {
+                x0: u64::from(KERN_INVALID_ARGUMENT),
+            },
+            Self::Unsupported(_) => bsd(u64::from(DARWIN_ENOSYS), true),
+            Self::Exit(_) | Self::Exited => Arm64Reply::Stop,
+        }
+    }
+}
+
 /// A normalized call boundary for any interception adapter.
 pub trait Dispatcher {
     fn dispatch(&mut self, call: Call) -> Outcome;
@@ -50,7 +93,8 @@ pub struct Kernel {
     next_address: u64,
     mapped_bytes: usize,
     exited: bool,
-    unsupported: VecDeque<i32>,
+    unsupported: BTreeMap<i32, u64>,
+    unsupported_overflow: u64,
 }
 
 impl Default for Kernel {
@@ -77,7 +121,8 @@ impl Default for Kernel {
             next_address: GUEST_BASE + PAGE_SIZE as u64,
             mapped_bytes: 0,
             exited: false,
-            unsupported: VecDeque::new(),
+            unsupported: BTreeMap::new(),
+            unsupported_overflow: 0,
         }
     }
 }
@@ -115,13 +160,19 @@ impl Dispatcher for Kernel {
         if self.exited {
             return Outcome::Exited;
         }
+        if PRIVILEGED.binary_search(&call.number).is_ok() {
+            return Outcome::BsdError(DARWIN_EPERM);
+        }
         match HANDLERS.binary_search_by_key(&call.number, |entry| entry.0) {
             Ok(index) => HANDLERS[index].1(self, call.args),
             Err(_) => {
-                if self.unsupported.len() == MAX_LOG {
-                    self.unsupported.pop_front();
+                if let Some(count) = self.unsupported.get_mut(&call.number) {
+                    *count = count.saturating_add(1);
+                } else if self.unsupported.len() < MAX_LOG {
+                    self.unsupported.insert(call.number, 1);
+                } else {
+                    self.unsupported_overflow = self.unsupported_overflow.saturating_add(1);
                 }
-                self.unsupported.push_back(call.number);
                 Outcome::Unsupported(call.number)
             }
         }
@@ -137,9 +188,21 @@ impl Kernel {
         self.files.get(&stdio_path(fd)).map(Vec::as_slice)
     }
 
-    /// Unknown selectors, in dispatch order. Logging has no host I/O.
-    pub fn unsupported_log(&self) -> &VecDeque<i32> {
+    /// One in-memory entry per tracked selector. No host I/O, no eviction.
+    /// After saturation, occurrences of new selectors count toward overflow.
+    pub fn unsupported_log(&self) -> &BTreeMap<i32, u64> {
         &self.unsupported
+    }
+
+    pub fn unsupported_overflow(&self) -> u64 {
+        self.unsupported_overflow
+    }
+
+    fn io_length(count: u64) -> Result<usize, u32> {
+        usize::try_from(count)
+            .ok()
+            .filter(|n| *n <= isize::MAX as usize)
+            .ok_or(EINVAL)
     }
 
     fn region(&self, address: u64) -> Result<(u64, usize), u32> {
@@ -216,9 +279,14 @@ impl Kernel {
 
     fn read(&mut self, [fd, address, count, ..]: [u64; 8]) -> Result<u64, u32> {
         let descriptor = self.fds.get(&fd).filter(|d| d.flags != 1).ok_or(EBADF)?;
-        let file = &self.files[&descriptor.path];
+        let count = Self::io_length(count)?;
+        if count == 0 {
+            return Ok(0);
+        }
+        self.guest_bytes(address, count)?;
+        let file = self.files.get(&descriptor.path).ok_or(ENOENT)?;
         let start = descriptor.cursor.min(file.len());
-        let length = (count.min((file.len() - start) as u64)) as usize;
+        let length = count.min(file.len() - start);
         if length != 0 {
             let bytes = file[start..start + length].to_vec();
             self.put_guest_bytes(address, &bytes)?;
@@ -232,13 +300,14 @@ impl Kernel {
         if count == 0 {
             return Ok(0);
         }
-        let length = usize::try_from(count).map_err(|_| EINVAL)?;
+        let length = Self::io_length(count)?;
+        let bytes = self.guest_bytes(address, length)?;
         let start = descriptor.cursor;
         let end = start
             .checked_add(length)
             .filter(|end| *end <= LIMIT)
             .ok_or(28_u32)?;
-        let bytes = self.guest_bytes(address, length)?.to_vec();
+        let bytes = bytes.to_vec();
         let file = self.files.get_mut(&descriptor.path).ok_or(ENOENT)?;
         file.resize(file.len().max(end), 0);
         file[start..end].copy_from_slice(&bytes);

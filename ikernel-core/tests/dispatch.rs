@@ -50,7 +50,7 @@ fn write_checks_descriptor_and_memory() {
     let mut k = Kernel::default();
     let fd = opened(&mut k, b"/f\0", 0x202);
     assert_eq!(call(&mut k, 4, &[fd, u64::MAX, 1]), BsdError(14));
-    assert_eq!(call(&mut k, 4, &[fd, GUEST_BASE, u64::MAX]), BsdError(28));
+    assert_eq!(call(&mut k, 4, &[fd, GUEST_BASE, u64::MAX]), BsdError(22));
     assert_eq!(call(&mut k, 4, &[fd, GUEST_BASE, 1]), BsdOk(1));
     assert_eq!(call(&mut k, 4, &[99, GUEST_BASE, 1]), BsdError(9));
     assert_eq!(call(&mut k, 4, &[1, GUEST_BASE, 2]), BsdOk(2));
@@ -131,7 +131,11 @@ fn unknown_numbers_are_logged_with_their_sign() {
     for n in [0, 9999, i32::MIN] {
         assert_eq!(call(&mut k, n, &[]), Unsupported(n));
     }
-    assert_eq!(k.unsupported_log(), &[0, 9999, i32::MIN]);
+    assert_eq!(call(&mut k, 9999, &[]), Unsupported(9999));
+    assert_eq!(k.unsupported_log().len(), 3);
+    assert_eq!(k.unsupported_log().get(&9999), Some(&2));
+    assert_eq!(k.unsupported_log().get(&i32::MIN), Some(&1));
+    assert_eq!(call(&mut k, 20, &[]), BsdOk(1));
 }
 
 #[test]
@@ -139,4 +143,127 @@ fn bad_path_pointer_and_unsupported_flags_are_rejected() {
     let mut k = Kernel::default();
     assert_eq!(call(&mut k, 5, &[u64::MAX, 0]), BsdError(14));
     assert_eq!(call(&mut k, 5, &[GUEST_BASE, 0x800]), BsdError(22));
+}
+
+#[test]
+fn darwin_replies_set_only_the_bsd_carry_bit() {
+    use ikernel_core::{Arm64Reply, ARM64_CARRY};
+    let flags = 0x9000_0000;
+    assert_eq!(
+        BsdError(14).arm64_reply(flags),
+        Arm64Reply::Bsd {
+            x0: 14,
+            x1: 0,
+            pstate: flags | ARM64_CARRY
+        }
+    );
+    assert_eq!(
+        Unsupported(9999).arm64_reply(flags),
+        Arm64Reply::Bsd {
+            x0: 78,
+            x1: 0,
+            pstate: flags | ARM64_CARRY
+        }
+    );
+    assert_eq!(
+        BsdOk(7).arm64_reply(flags | ARM64_CARRY),
+        Arm64Reply::Bsd {
+            x0: 7,
+            x1: 0,
+            pstate: flags
+        }
+    );
+    assert_eq!(
+        Unsupported(-900).arm64_reply(flags),
+        Arm64Reply::Mach { x0: 4 }
+    );
+    assert_eq!(Exit(0).arm64_reply(flags), Arm64Reply::Stop);
+}
+
+#[test]
+fn privileged_calls_are_denied_before_reading_arguments() {
+    let mut k = Kernel::default();
+    for n in [
+        23, 50, 51, 55, 61, 80, 85, 122, 140, 159, 167, 181, 182, 183, 351, 359, 424, 439, 518,
+        526, 527,
+    ] {
+        assert_eq!(call(&mut k, n, &[u64::MAX; 8]), BsdError(1), "selector {n}");
+    }
+    assert!(k.unsupported_log().is_empty());
+    assert_eq!(call(&mut k, 20, &[]), BsdOk(1));
+}
+
+#[test]
+fn unknown_log_caps_memory_and_does_not_log_tracked_numbers_twice() {
+    let mut k = Kernel::default();
+    for n in 9000..9100 {
+        assert_eq!(call(&mut k, n, &[]), Unsupported(n));
+    }
+    assert_eq!(k.unsupported_log().len(), 64);
+    assert_eq!(k.unsupported_overflow(), 36);
+    assert_eq!(call(&mut k, 9000, &[]), Unsupported(9000));
+    assert_eq!(k.unsupported_log().get(&9000), Some(&2));
+    assert_eq!(k.unsupported_overflow(), 36);
+}
+
+#[test]
+fn read_checks_buffer_even_at_eof_and_handles_zero_length() {
+    let mut k = Kernel::default();
+    let fd = opened(&mut k, b"/empty\0", 0x200);
+    assert_eq!(call(&mut k, 3, &[fd, u64::MAX, 1]), BsdError(14));
+    assert_eq!(
+        call(&mut k, 3, &[fd, GUEST_BASE + PAGE_SIZE as u64 - 1, 2]),
+        BsdError(14)
+    );
+    assert_eq!(call(&mut k, 3, &[fd, GUEST_BASE, u64::MAX]), BsdError(22));
+    assert_eq!(call(&mut k, 3, &[fd, u64::MAX, 0]), BsdOk(0));
+}
+
+#[test]
+fn seeded_dispatch_fuzz() {
+    use ikernel_core::{Arm64Reply, ARM64_CARRY};
+    let mut state = 0x5a19_c0de_a2ff_ca81_u64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let selectors = [-28, -26, 1, 3, 4, 5, 6, 20, 55, 73, 197];
+    let mut k = Kernel::default();
+    let mut exercised = [false; 11];
+    for i in 0..100_000 {
+        let mut args: [u64; 8] = std::array::from_fn(|_| next());
+        let number = if i % 2 == 0 {
+            let slot = (next() % selectors.len() as u64) as usize;
+            exercised[slot] = true;
+            selectors[slot]
+        } else {
+            next() as i32
+        };
+        if i % 3 == 0 {
+            args[0] %= 8;
+            args[1] = GUEST_BASE + next() % (PAGE_SIZE as u64 + 8);
+            args[2] %= 32;
+        }
+        let outcome = call(&mut k, number, &args);
+        match outcome.arm64_reply(ARM64_CARRY) {
+            Arm64Reply::Bsd { x0, x1, pstate } => {
+                assert!(number >= 0);
+                assert_eq!(x1, 0);
+                if matches!(outcome, BsdError(_) | Unsupported(_)) {
+                    assert_ne!(x0, 0);
+                    assert_eq!(pstate, ARM64_CARRY);
+                } else {
+                    assert_eq!(pstate, 0);
+                }
+            }
+            Arm64Reply::Mach { .. } => assert!(number < 0),
+            Arm64Reply::Stop => {
+                assert_eq!(number, 1);
+                k = Kernel::default();
+            }
+        }
+    }
+    assert!(exercised.into_iter().all(|seen| seen));
 }
