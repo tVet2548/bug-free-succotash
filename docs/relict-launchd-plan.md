@@ -51,7 +51,21 @@ The [iDroid process model](https://github.com/tiann/iDroid/blob/60710777dd401b5d
 
 <!-- /coderabbit-ai-generated:v1 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:f8b7ff23f1274f0220f0f0ebeab8d4894ef34d44948eb2e98b5de5adcc8658bf -->
+
 Success establishes transport provenance to Apple's CDN and integrity for this invocation. It does not authenticate an Apple signing ticket, verify every resource listed in CodeResources, establish an XNU process signing blob, or grant execution. The [XNU status operation](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/bsd/kern/kern_proc.c#L1998-L2013) depends on process and enforcement state. No process status is inferred from the manifest.
+
+### Audit the embedded signatures without mapping
+
+Run `python3 -B tools/relict-provenance.py /path/to/048-19711-075.dmg --signatures-only --apple-root /path/to/AppleIncRootCertificate.cer` with the System extraction prerequisites above. The loader uses the live Apple manifest and sealed snapshots. For a nonempty CMS payload, install Python `cryptography>=40` and OpenSSL 3 and supply the [Apple Root CA DER](https://www.apple.com/appleca/AppleIncRootCertificate.cer). Its SHA-256 is pinned in the verifier. Run `python3 -B tools/test-relict-apple-cms.py` to exercise the profile with temporary test certificates.
+
+Exit 0 requires all five CMS signatures to verify over their respective primary CodeDirectories. The offline check enforces current certificate validity, a three-certificate chain and the production [iPhone application signing profile](https://github.com/apple-oss-distributions/Security/blob/Security-58286.70.7/OSX/sec/Security/SecPolicy.c#L1745-L1782). It does not check online revocation or decide platform entitlements. Exit 1 indicates a verification or input error; exit 2 reports missing or empty CMS after successful integrity checks.
+
+The stock 15G77 run returned 2: dyld (93 pages), launchd (79), backboardd (191), SpringBoard (2,775) and the cache (269,036) all matched their seals. All five had flags 0x2 and zero CMS payload bytes. The unslid initializer address 0x18002ca8c maps to file offset 0x2ca8c on cache page 44 (zero-based). This checks the enclosing cache page; no guest code runs.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- coderabbit-ai-generated:v1 -->
 

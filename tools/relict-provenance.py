@@ -11,6 +11,7 @@ import runpy
 import subprocess
 
 from relict_apple_manifest import fetch_system_digest
+from relict_apple_cms import inspect_cms
 from relict_system_volume import system_volume
 
 HERE = Path(__file__).parent
@@ -41,10 +42,14 @@ def descriptor(fd):
     return Path(f"/proc/self/fd/{fd}")
 
 
-def check_images(files):
+def check_images(files, *, audit=False, root=None):
     def path(name):
         return descriptor(files[name])
 
+    def inspect(cd, slots, flags):
+        return inspect_cms(cd, slots, flags, root, signature["verify_cms"])
+
+    verified = True
     inventory["system_version"](path(inventory["SYSTEM_VERSION"]))
     inventory["job_metadata"](path(BUNDLE + "/Info.plist"), inventory["SPRINGBOARD_INFO"])
     for label, expected in inventory["JOBS"].items():
@@ -57,13 +62,23 @@ def check_images(files):
                 require(slot not in slots, f"ambiguous special slot {slot}")
                 slots[slot] = path(BUNDLE + suffix).read_bytes()
         cd, pages, flags = signature["check_code_directory"](image, offset, slots)
-        require(flags & 2, f"expected ad hoc signature: {name}")
-        print(f"{name}: {pages} pages, CDHash {hashlib.sha256(cd).hexdigest()[:40]}", flush=True)
-    result = cache["verify_cache"](path(CACHE))
+        if not audit:
+            require(flags & 2, f"expected ad hoc signature: {name}")
+        cms = inspect(cd, slots, flags)
+        verified &= cms == "verified"
+        print(f"{name}: {pages} pages, CDHash {hashlib.sha256(cd).hexdigest()[:40]}, "
+              f"flags={flags:#x}, CMS={cms}", flush=True)
+    pc = 0x18002CA8C
+    result = cache["verify_cache"](path(CACHE), inspect=inspect if audit else None, pc=pc)
     print(f"{CACHE}: {result['pages']} pages, CDHash {result['cdhash']}", flush=True)
+    print(f"Cache PC {pc:#x}: sealed file offset {result['pc_offset']:#x}, "
+          f"page {result['page']}", flush=True)
+    if audit:
+        print(f"Cache flags={result['flags']:#x}, CMS={result['cms']}", flush=True)
+        return verified and result["cms"] == "verified"
 
 
-def verify_and_map(dmg, probe):
+def verify_and_map(dmg, probe, root=None):
     digest = fetch_system_digest()
     print(f"Apple HTTPS 15G77 D10AP System SHA384 {digest.hex()}", flush=True)
     with ExitStack() as stack:
@@ -72,6 +87,8 @@ def verify_and_map(dmg, probe):
         names.extend(f"System/Library/LaunchDaemons/{label}.plist" for label in inventory["JOBS"])
         with system_volume(dmg, digest) as (copy_file, _):
             files = {name: snapshot(stack, copy_file, name) for name in names}
+        if probe is None:
+            return check_images(files, audit=True, root=root)
         check_images(files)
         for option, name in TARGETS.items():
             fds = (files[DYLD], files[name], files[CACHE])
@@ -83,9 +100,19 @@ def verify_and_map(dmg, probe):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dmg", type=Path)
-    parser.add_argument("probe", type=Path, help="trusted local build of relict-dyld-probe.c")
+    parser.add_argument("probe", type=Path, nargs="?", help="trusted build of relict-dyld-probe.c")
+    parser.add_argument("--signatures-only", action="store_true",
+                        help="audit embedded CMS without mapping; exit 2 if incomplete")
+    parser.add_argument("--apple-root", type=Path, help="AppleIncRootCertificate.cer (DER)")
     args = parser.parse_args()
+    if args.signatures_only != (args.probe is None) or (args.apple_root and args.probe):
+        parser.error("supply either a probe or --signatures-only [--apple-root DER]")
     try:
+        if args.signatures_only:
+            complete = verify_and_map(args.dmg, None, args.apple_root)
+            print("Application CMS profile:", "verified" if complete else "incomplete",
+                  "| Process authorization: unavailable.")
+            raise SystemExit(0 if complete else 2)
         verify_and_map(args.dmg, args.probe.resolve(strict=True))
     except (OSError, ValueError, HTTPException, subprocess.SubprocessError) as error:
         parser.exit(1, f"Provenance check failed: {error}\n")

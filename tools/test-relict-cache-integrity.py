@@ -36,11 +36,19 @@ def make_cache(*, payload=1, mapped=SIGNATURE, signature_size=PAGE):
 
 
 class CacheIntegrityTests(unittest.TestCase):
-    def verify(self, data):
+    def verify(self, data, **kwargs):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "dyld_shared_cache_arm64"
             path.write_bytes(data)
-            return VERIFY(path)
+            return VERIFY(path, **kwargs)
+
+    def test_cache_pc_requires_a_complete_executable_instruction(self):
+        data, _ = make_cache(mapped=PAGE + 6)
+        result = self.verify(data, pc=0x180001000)
+        self.assertEqual((result["pc_offset"], result["page"]), (PAGE, 1))
+        for pc in (0x180001001, 0x180001004, 0x180002000):
+            with self.assertRaisesRegex(ValueError, "outside executable mapping"):
+                self.verify(data, pc=pc)
 
     def test_even_consistently_resealed_pages_are_not_authenticated(self):
         for value in (1, 2):
