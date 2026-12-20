@@ -53,7 +53,23 @@ The [iDroid process model](https://github.com/tiann/iDroid/blob/60710777dd401b5d
 
 Success establishes transport provenance to Apple's CDN and integrity for this invocation. It does not authenticate an Apple signing ticket, verify every resource listed in CodeResources, establish an XNU process signing blob, or grant execution. The [XNU status operation](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/bsd/kern/kern_proc.c#L1998-L2013) depends on process and enforcement state. No process status is inferred from the manifest.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:227a9067fa7dc4c20c7907f1e298b2e904461b2d3439502a85fb6f06e5792f99 -->
+
+### Inspect the stock D10AP kernel
+
+To extract the unmodified kernel for inspection, use the dedicated command with a new output path. It needs temporary disk space for a private copy of the IPSW.
+
+```sh
+python3 -B tools/relict-extract-stock-kernel.py /path/to/15G77.ipsw /tmp/15G77-stock-kernel.raw
+```
+
+Both D10AP restore identities select `kernelcache.release.iphone9`. The pinned IPSW and member digest checks passed before decoding its IM4P payload into a 31,539,200 byte ARM64 Mach-O. An exact search of the decoded file found none of the expected 20 byte CDHashes for dyld, launchd, backboardd, SpringBoard or the shared cache. This check does not rule out an unidentified encoded table. It supplies no verified trust membership or authorization for those images.
+
 ## Critical path and exit criteria
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
