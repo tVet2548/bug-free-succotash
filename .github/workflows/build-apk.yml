@@ -55,6 +55,9 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -O2 tools/relict-dyld-probe.c -o /tmp/relict-map-launchd
           python3 tools/test-relict-dyld-map.py /tmp/relict-map-launchd
           python3 tools/test-relict-firmware-preflight.py
+          python3 tools/test-verify-macho-signature.py
+          python3 tools/test-relict-cache-integrity.py
+          /tmp/relict-map-launchd --check-filter
       - name: Run guest and crash isolation tests on ARM64 Linux
         run: |
           cargo build --locked --manifest-path relict-shim/Cargo.toml --features fixture --release

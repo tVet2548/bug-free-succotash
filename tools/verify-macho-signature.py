@@ -44,7 +44,12 @@ def signature_slots(image):
     offset, size = sig
     require(end <= offset and offset + size == len(image) and size >= 12,
             "invalid embedded signature range")
-    blob = image[offset:]
+    return offset, parse_superblob(image[offset:])
+
+
+def parse_superblob(blob):
+    size = len(blob)
+    require(size >= 12, "truncated signature SuperBlob")
     magic, total, count = struct.unpack_from(">III", blob)
     require(magic == 0xFADE0CC0 and 12 <= total <= size and not any(blob[total:]),
             "invalid embedded signature SuperBlob")
@@ -61,7 +66,7 @@ def signature_slots(image):
         require(all(limit <= lo or hi <= start for lo, hi in ranges), "overlapping slots")
         ranges.append((start, limit))
         slots[slot] = blob[start:limit]
-    return offset, slots
+    return slots
 
 
 def check_code_directory(image, offset, slots):

@@ -365,6 +365,7 @@ static uintptr_t build_stack(uintptr_t header, const char *path, struct trace_op
 #ifdef __aarch64__
 #include <asm/ptrace.h>
 #include <linux/audit.h>
+#include <sys/syscall.h>
 
 extern const char relict_dyld_entry_stop[];
 
@@ -945,10 +946,7 @@ static void trace_after_set_cthread(pid_t child, const struct image *dyld,
     fail("instruction budget exhausted before the next dyld event");
 }
 
-static void probe(struct image dyld, uintptr_t sp, bool trace_reply_port, bool trace_thread_id,
-                  bool trace_thread_pointer, const struct trace_options *opts) {
-    fflush(stdout);
-    alarm(opts->diagnostic ? 150 : 20);
+static pid_t filtered_child(void) {
     pid_t child = fork();
     if (child < 0) sysfail("fork probe");
     if (!child) run_child();
@@ -959,6 +957,55 @@ static void probe(struct image dyld, uintptr_t sp, bool trace_reply_port, bool t
     struct user_pt_regs r = read_regs(child);
     if (si.si_code != TRAP_BRKPT || r.pc != (uintptr_t)relict_dyld_entry_stop)
         fail("child did not reach its post-filter entry stop");
+    return child;
+}
+
+// Exercise the production filter independently of firmware trust. Use two
+// separate RX pages with an inaccessible guard between them. Linux getpid
+// is harmless if trapping regresses; the trailing BRK makes that a failure.
+static void check_filter(void) {
+    alarm(10);
+    size_t size = (size_t)sysconf(_SC_PAGESIZE);
+    if (!size || size > 65536) fail("invalid page size");
+    uint8_t *base = mmap(NULL, 3 * size, PROT_NONE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+    if (base == MAP_FAILED) sysfail("reserve filter test");
+    for (unsigned i = 0; i < 2; ++i) {
+        uint8_t *p = base + i * 2 * size;
+        if (mprotect(p, size, PROT_READ | PROT_WRITE)) sysfail("prepare filter test");
+        const uint32_t code[] = {i ? 0xd4000001u : 0xd4001001u, 0xd4200000u};
+        memcpy(p, code, sizeof(code));
+        __builtin___clear_cache((char *)p, (char *)p + sizeof(code));
+        if (mprotect(p, size, PROT_READ | PROT_EXEC)) sysfail("seal filter test");
+    }
+    pid_t child = filtered_child();
+    for (unsigned i = 0; i < 2; ++i) {
+        uintptr_t site = (uintptr_t)base + i * 2 * size;
+        struct user_pt_regs r = read_regs(child);
+        r.pc = site;
+        r.regs[8] = SYS_getpid;
+        r.regs[16] = 20;
+        write_regs(child, &r);
+        if (ptrace(PTRACE_CONT, child, 0, 0)) sysfail("resume filter test");
+        siginfo_t si = stopped(child, SIGSYS);
+        r = read_regs(child);
+        if (si.si_code != 1 || si.si_arch != AUDIT_ARCH_AARCH64 ||
+            si.si_syscall != SYS_getpid || r.pc != site + 4 || r.regs[16] != 20)
+            fail("unexpected filter test stop");
+    }
+    if (kill(child, SIGKILL)) sysfail("terminate filter test");
+    int status = wait_child(child);
+    if (!WIFSIGNALED(status) || WTERMSIG(status) != SIGKILL) fail("filter test cleanup");
+    munmap(base, 3 * size);
+    alarm(0);
+    puts("PASS: SIGSYS intercepted Darwin and Linux SVC in separate mappings");
+}
+
+static void probe(struct image dyld, uintptr_t sp, bool trace_reply_port, bool trace_thread_id,
+                  bool trace_thread_pointer, const struct trace_options *opts) {
+    fflush(stdout);
+    alarm(opts->diagnostic ? 150 : 20);
+    pid_t child = filtered_child();
+    struct user_pt_regs r = read_regs(child);
     // Preserve only the host's user-mode PSTATE. Darwin gets a clean register
     // file and the exact entry stack, with neither a host return address nor TLS register.
     r = (struct user_pt_regs){.pc = dyld.entry, .sp = sp, .pstate = r.pstate};
@@ -999,6 +1046,12 @@ static void probe(struct image dyld, uintptr_t sp, bool trace_reply_port, bool t
 #endif
 
 int main(int argc, char **argv) {
+#ifdef __aarch64__
+    if (argc == 2 && !strcmp(argv[1], "--check-filter")) {
+        check_filter();
+        return 0;
+    }
+#endif
     bool launchd = argc == 3 && !strcmp(argv[2], "--map-launchd");
     bool map_only = argc == 4 && !strcmp(argv[3], "--map-only");
     bool trace_reply_port = argc == 4 && !strcmp(argv[3], "--reply-port");
