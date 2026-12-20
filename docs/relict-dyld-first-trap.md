@@ -22,4 +22,16 @@ Append `--map-only` to validate and map the images on Linux without executing AR
 
 ## Result
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:5138ecd66f719a38ff632c5fb2e075c3c6ac3ea968e664b1e7f7fcc188a6e729 -->
+
 With the original D10AP `15G77` files, a Linux ARM64 guest under QEMU TCG mapped three dyld segments, one main segment and three inactive cache ranges. At dyld offset `0x2d708`, its first `svc #0x80` had `x16=-28` and `x8=0`. The parent verified guest port `1` in `x0` and observed a single-step trap after the following `ret`, still in dyld text. The child was stopped before a second syscall. Android device execution was not tested.
+
+## Reply port follow-up
+
+Pass `--reply-port` to continue after the first trap on ARM64 Linux. The probe allocates a fresh guest name for `mach_reply_port`, confirms dyld resumes, and observes the next stop without answering another syscall.
+
+On the same 15G77 image under QEMU ARM64 Linux, dyld returned from `mach_reply_port` with guest name `2`. Before a third syscall, it faulted at `dyld+0x2d488` while reading address `0xfffffc037`, the kernel page-shift byte in the Darwin commpage. The probe does not map the commpage. No Mach message, shared-cache query or application entry was observed.
+
+<!-- /coderabbit-ai-generated:v1 -->

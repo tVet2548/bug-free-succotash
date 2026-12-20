@@ -260,15 +260,18 @@ static int wait_child(pid_t child) {
     }
     return status;
 }
+static siginfo_t stop_info(pid_t child) {
+    siginfo_t si;
+    if (ptrace(PTRACE_GETSIGINFO, child, 0, &si) < 0) sysfail("get stop reason");
+    return si;
+}
 static siginfo_t stopped(pid_t child, int expected) {
     int status = wait_child(child);
     if (!WIFSTOPPED(status) || WSTOPSIG(status) != expected) {
         fprintf(stderr, "FAIL: expected stop %d; wait status %#x\n", expected, status);
         exit(1);
     }
-    siginfo_t si;
-    if (ptrace(PTRACE_GETSIGINFO, child, 0, &si) < 0) sysfail("get stop reason");
-    return si;
+    return stop_info(child);
 }
 static struct user_pt_regs read_regs(pid_t child) {
     struct user_pt_regs r = {0};
@@ -286,7 +289,7 @@ static void run_child(void) {
     if (prctl(PR_SET_PDEATHSIG, SIGKILL) < 0 || ptrace(PTRACE_TRACEME, 0, 0, 0) < 0 ||
         raise(SIGSTOP)) _exit(125);
     // After this filter is installed, the process has no permitted syscalls.
-    // The controller handles one SIGSYS without granting any host syscall.
+    // The controller replies to modeled traps without granting any host syscall.
     struct sock_filter insn[] = {BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP)};
     struct sock_fprog filter = {1, insn};
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 ||
@@ -297,7 +300,86 @@ static void run_child(void) {
     __builtin_unreachable();
 }
 
-static void probe(struct image dyld, uintptr_t sp) {
+// With no deallocation in this probe, the allocated reply names are the
+// contiguous interval [TASK_PORT + 1, next). Never wrap into reserved names.
+struct port_space { uint32_t next; };
+
+static uint32_t allocate_reply_port(struct port_space *ports) {
+    if (ports->next == UINT32_MAX) fail("guest reply port namespace exhausted");
+    return ports->next++;
+}
+
+static struct user_pt_regs capture_trap(pid_t child, struct image dyld, const char *label) {
+    int status = wait_child(child);
+    if (!WIFSTOPPED(status)) {
+        fprintf(stderr, "%s trap: child wait status %#x\n", label, status);
+        fail("child exited before the expected trap");
+    }
+    siginfo_t si = stop_info(child);
+    struct user_pt_regs r = read_regs(child);
+    if (WSTOPSIG(status) != SIGSYS) {
+        fprintf(stderr, "%s trap: stopped with signal %d (code %d) at pc=%#" PRIx64 "\n",
+                label, WSTOPSIG(status), si.si_code, (uint64_t)r.pc);
+        if (WSTOPSIG(status) == SIGSEGV || WSTOPSIG(status) == SIGBUS)
+            fprintf(stderr, "Fault address: %p\n", si.si_addr);
+        if (exec_contains(dyld, r.pc, 4))
+            fprintf(stderr, "dyld+%#" PRIx64 " instruction=%08" PRIx32 "\n",
+                    (uint64_t)(r.pc - dyld.base), u32((const uint8_t *)(uintptr_t)r.pc));
+        fail("child stopped before the expected Darwin syscall");
+    }
+    if (si.si_code != 1 || si.si_arch != AUDIT_ARCH_AARCH64 || r.pc < 4 ||
+        !exec_contains(dyld, r.pc - 4, 4) ||
+        u32((const uint8_t *)(uintptr_t)(r.pc - 4)) != 0xd4001001u)
+        fail("syscall stop is not a Darwin SVC in dyld");
+    printf("%s trap: x16=%" PRId64 " (%" PRId32 ") x8=%" PRIu64 " dyld+%#" PRIx64 "\n",
+           label, (int64_t)r.regs[16], (int32_t)r.regs[16], (uint64_t)r.regs[8],
+           (uint64_t)(r.pc - 4 - dyld.base));
+    return r;
+}
+
+static bool mach_selector(struct user_pt_regs r, int32_t selector) {
+    return r.regs[16] == (uint64_t)(int64_t)selector || r.regs[16] == (uint32_t)selector;
+}
+
+static void reply_and_step(pid_t child, struct image dyld, struct user_pt_regs r,
+                           uint32_t name, const char *trap_name) {
+    uintptr_t resumed_at = r.pc;
+    if (!exec_contains(dyld, resumed_at, 4) ||
+        (u32((const uint8_t *)resumed_at) & 0xffe0001fu) == 0xd4000001u)
+        fail("cannot prove resume without taking another SVC");
+    r.regs[0] = name;
+    write_regs(child, &r);
+    if (read_regs(child).regs[0] != name) fail("guest port writeback mismatch");
+    if (ptrace(PTRACE_SINGLESTEP, child, 0, 0) < 0) sysfail("resume one guest instruction");
+    siginfo_t si = stopped(child, SIGTRAP);
+    r = read_regs(child);
+    if (si.si_code != TRAP_TRACE || r.pc == resumed_at || !exec_contains(dyld, r.pc, 4))
+        fail("dyld resume did not produce a single-step stop in its text");
+    printf("PASS: %s returned guest port %u; dyld executed its next instruction\n",
+           trap_name, name);
+}
+
+static void describe_next_message(pid_t child, struct user_pt_regs r, uint32_t reply_port) {
+    if (!mach_selector(r, -31) && !mach_selector(r, -32)) return;
+    printf("Mach message: options=%#" PRIx64 " send_size=%" PRIu64
+           " receive_size=%" PRIu64 " receive_name=%" PRIu64 "\n", (uint64_t)r.regs[1],
+           (uint64_t)r.regs[2], (uint64_t)r.regs[3], (uint64_t)r.regs[4]);
+    if ((r.regs[1] & 2) && r.regs[4] == reply_port)
+        puts("Mach message receives on the allocated reply port");
+    // For a send, inspect only the fixed Darwin message header, never the
+    // message payload or the tracee's pointer in the controller address space.
+    uint32_t header[6];
+    if (!(r.regs[1] & 1) || r.regs[2] < sizeof(header)) return;
+    struct iovec local = {header, sizeof(header)};
+    struct iovec remote = {(void *)(uintptr_t)r.regs[0], sizeof(header)};
+    if (process_vm_readv(child, &local, 1, &remote, 1, 0) == sizeof(header) &&
+        header[1] >= sizeof(header) && header[1] <= r.regs[2])
+        printf("Mach message header: id=%" PRIu32 " remote=%" PRIu32 " local=%" PRIu32
+               "%s\n", header[5], header[2], header[3],
+               header[3] == reply_port ? " (allocated reply port)" : "");
+}
+
+static void probe(struct image dyld, uintptr_t sp, bool trace_reply_port) {
     fflush(stdout);
     alarm(20);
     pid_t child = fork();
@@ -315,32 +397,21 @@ static void probe(struct image dyld, uintptr_t sp) {
     r = (struct user_pt_regs){.pc = dyld.entry, .sp = sp, .pstate = r.pstate};
     write_regs(child, &r);
     if (ptrace(PTRACE_CONT, child, 0, 0) < 0) sysfail("enter dyld");
-    si = stopped(child, SIGSYS);
-    r = read_regs(child);
-    if (si.si_code != 1 || si.si_arch != AUDIT_ARCH_AARCH64 || r.pc < 4 ||
-        !exec_contains(dyld, r.pc - 4, 4) ||
-        u32((const uint8_t *)(uintptr_t)(r.pc - 4)) != 0xd4001001u)
-        fail("first syscall stop is not a Darwin SVC in dyld");
-    int32_t number = (int32_t)r.regs[16];
-    printf("First trap: x16=%" PRId64 " (%" PRId32 ") x8=%" PRIu64 " dyld+%#" PRIx64 "\n",
-           (int64_t)r.regs[16], number, (uint64_t)r.regs[8], (uint64_t)(r.pc - 4 - dyld.base));
-    if (number != -28 || (r.regs[16] != UINT64_C(0xffffffffffffffe4) &&
-                          r.regs[16] != UINT64_C(0x00000000ffffffe4)))
-        fail("first trap is not task_self_trap; no reply was written");
-    uintptr_t resumed_at = r.pc;
-    if (!exec_contains(dyld, resumed_at, 4) ||
-        (u32((const uint8_t *)resumed_at) & 0xffe0001fu) == 0xd4000001u)
-        fail("cannot prove resume without taking another SVC");
-    r.regs[0] = TASK_PORT;  // Same modeled task name as the Rust fixture.
-    write_regs(child, &r);
-    if (read_regs(child).regs[0] != TASK_PORT) fail("guest task port writeback mismatch");
-    if (ptrace(PTRACE_SINGLESTEP, child, 0, 0) < 0) sysfail("resume one guest instruction");
-    si = stopped(child, SIGTRAP);
-    r = read_regs(child);
-    if (si.si_code != TRAP_TRACE || r.pc == resumed_at || !exec_contains(dyld, r.pc, 4))
-        fail("dyld resume did not produce a single-step stop in its text");
-    printf("PASS: task_self_trap returned guest port %u; dyld executed its next instruction\n",
-           TASK_PORT);
+    r = capture_trap(child, dyld, "First");
+    if (!mach_selector(r, -28)) fail("first trap is not task_self_trap; no reply was written");
+    reply_and_step(child, dyld, r, TASK_PORT, "task_self_trap");
+    if (trace_reply_port) {
+        if (ptrace(PTRACE_CONT, child, 0, 0) < 0) sysfail("continue to second trap");
+        r = capture_trap(child, dyld, "Second");
+        if (!mach_selector(r, -26)) fail("second trap is not mach_reply_port; no reply was written");
+        struct port_space ports = {.next = TASK_PORT + 1};
+        uint32_t reply_port = allocate_reply_port(&ports);
+        reply_and_step(child, dyld, r, reply_port, "mach_reply_port");
+        if (ptrace(PTRACE_CONT, child, 0, 0) < 0) sysfail("continue to third trap");
+        r = capture_trap(child, dyld, "Third");
+        describe_next_message(child, r, reply_port);
+        puts("Stopped at third trap without a reply");
+    }
     kill(child, SIGKILL);
     wait_child(child);
     alarm(0);
@@ -348,8 +419,10 @@ static void probe(struct image dyld, uintptr_t sp) {
 #endif
 
 int main(int argc, char **argv) {
-    if (argc != 3 && (argc != 4 || strcmp(argv[3], "--map-only"))) {
-        fprintf(stderr, "usage: %s PREPARED_ROOT IOS_MAIN_MACHO [--map-only]\n", argv[0]);
+    bool map_only = argc == 4 && !strcmp(argv[3], "--map-only");
+    bool trace_reply_port = argc == 4 && !strcmp(argv[3], "--reply-port");
+    if (argc != 3 && !map_only && !trace_reply_port) {
+        fprintf(stderr, "usage: %s PREPARED_ROOT IOS_MAIN_MACHO [--map-only|--reply-port]\n", argv[0]);
         return 2;
     }
     page = sysconf(_SC_PAGESIZE);
@@ -367,9 +440,9 @@ int main(int argc, char **argv) {
     uintptr_t sp = build_stack(main.header);
     printf("Mapped: dyld=%zu main=%zu cache=%zu (inactive) entry=%#" PRIx64 " stack=%#" PRIxPTR "\n",
            dyld.count, main.count, cache.count, dyld.entry, sp);
-    if (argc == 4) return 0;
+    if (map_only) return 0;
 #ifdef __aarch64__
-    probe(dyld, sp);
+    probe(dyld, sp, trace_reply_port);
 #else
     fail("dyld execution requires Linux AArch64");
 #endif
