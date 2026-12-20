@@ -53,6 +53,11 @@ static uint64_t u64(const uint8_t *p) {
 static bool fits(uint64_t off, uint64_t n, uint64_t size) {
     return off <= size && n <= size - off;
 }
+static bool valid_protections(uint32_t maximum, uint32_t initial) {
+    // The supported profile uses Darwin's R/W/X bits. Initial permissions
+    // cannot grant more than the image declares as its maximum.
+    return !(maximum & ~7u) && !(initial & ~maximum);
+}
 static struct file open_image(const char *path) {
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) sysfail(path);
@@ -147,6 +152,8 @@ static struct image map_macho(const char *path, bool dylinker) {
         if (kind == 0x19) {  // LC_SEGMENT_64
             if (length < 72 || u32(cmd + 64) > (length - 72) / 80)
                 fail("truncated Mach-O segment");
+            if (!valid_protections(u32(cmd + 56), u32(cmd + 60)))
+                fail("invalid Mach-O segment protection limits");
             struct segment s = {u64(cmd + 24), u64(cmd + 32), u64(cmd + 40),
                                 u64(cmd + 48), (int)u32(cmd + 60)};
             if (!s.size && s.bytes) fail("file bytes without virtual segment");
@@ -217,6 +224,8 @@ static struct image map_cache(const char *path) {
     struct image im = {.low = UINT64_MAX};
     for (size_t i = 0; i < count; ++i) {
         const uint8_t *m = p + off + i * 32;
+        if (!valid_protections(u32(m + 24), u32(m + 28)))
+            fail("invalid shared-cache protection limits");
         uint64_t sz = u64(m + 8);
         if (sz % page) fail("unaligned shared-cache range");
         add_segment(&im, (struct segment){u64(m), sz, u64(m + 16), sz,

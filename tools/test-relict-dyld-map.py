@@ -1,0 +1,63 @@
+"""Host-only regression for mapping permissions; no guest instructions run.
+
+Pass the path of a host build of tools/relict-dyld-probe.c.
+"""
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+
+PAGE = 0x4000
+CACHE = Path("System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64")
+
+
+def macho(kind, vmaddr, maximum):
+    segment = struct.pack("<II16s4Q4I", 0x19, 72, b"__TEXT", vmaddr, PAGE, 0, PAGE,
+                          maximum, 5, 0, 0)
+    if kind == 7:
+        # LC_UNIXTHREAD with ARM_THREAD_STATE64 and an in-segment entry.
+        entry = struct.pack("<4I33Q2I", 5, 288, 6, 68, *([0] * 32), vmaddr + 0x1000, 0, 0)
+    else:
+        entry = struct.pack("<III20s", 0xE, 32, 12, b"/usr/lib/dyld\0")
+    commands = segment + entry
+    header = struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, kind, 2, len(commands), 0, 0)
+    return (header + commands).ljust(PAGE, b"\0")
+
+
+def cache(maximum):
+    header = struct.pack("<16s4I", b"dyld_v1   arm64", 32, 1, 0, 0)
+    mapping = struct.pack("<3Q2I", 0x180000000, PAGE, 0, maximum, 5)
+    return (header + mapping).ljust(PAGE, b"\0")
+
+
+def main():
+    probe = Path(sys.argv[1]).resolve(strict=True)
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        dylinker = root / "usr/lib/dyld"
+        dylinker.parent.mkdir(parents=True)
+        executable = root / "main"
+        cache_path = root / CACHE
+        cache_path.parent.mkdir(parents=True)
+        dylinker.write_bytes(macho(7, 0, 5))
+
+        for label, macho_max, cache_max, status, line in (
+            ("valid baseline", 5, 5, 0, "Mapped: dyld=1 main=1 cache=1 (inactive)"),
+            ("Mach-O initial execute exceeds maximum", 1, 5, 1,
+             "invalid Mach-O segment protection limits"),
+            ("cache initial execute exceeds maximum", 5, 1, 1,
+             "invalid shared-cache protection limits"),
+        ):
+            executable.write_bytes(macho(2, 0x100000000, macho_max))
+            cache_path.write_bytes(cache(cache_max))
+            result = subprocess.run([probe, root, executable, "--map-only"],
+                                    capture_output=True, text=True, timeout=10, check=False)
+            output = result.stdout + result.stderr
+            if result.returncode != status or line not in output:
+                raise AssertionError((label, result.returncode, output))
+            print(f"PASS: {label}")
+
+
+if __name__ == "__main__":
+    main()
