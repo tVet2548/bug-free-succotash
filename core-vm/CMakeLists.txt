@@ -4,7 +4,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Optional Khronos SPIRV-Cross static compilation (fetched & cached by CI/CD)
-set(SPIRV_CROSS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../core-vm/third_party/SPIRV-Cross")
+set(SPIRV_CROSS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/SPIRV-Cross")
 set(HAS_REAL_SPIRV_CROSS 0)
 if(EXISTS "${SPIRV_CROSS_DIR}/CMakeLists.txt")
     set(SPIRV_CROSS_CLI OFF CACHE BOOL "" FORCE)
