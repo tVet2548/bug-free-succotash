@@ -83,7 +83,21 @@ Run the Linux ARM64 probe with the same unsigned main fixture and either option 
 
 The original APFS volume had the regular cache and neither the marker nor the development cache. A staged subset is insufficient to infer absence.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:22ac0af009c8515d2f5a4e75c66a3e3d0c52544a50458980e53ea0efc688db66 -->
+
+## Compare LC_MAIN startup with and without libSystem
+
+[Apple dyld 551](https://github.com/apple-oss-distributions/dyld/blob/ca18cbd50ff50b10eb6e87bb74885ffddcfdb80c/src/dyld.cpp#L6036-L6057) runs initializers before it checks the LC_MAIN exit helper. [The libSystem initializer](https://github.com/apple-oss-distributions/dyld/blob/ca18cbd50ff50b10eb6e87bb74885ffddcfdb80c/src/dyldAPIsInLibSystem.cpp#L1692-L1709) registers the helper table. The default fixture has no dependency to do that. Reproduce that failure with `python3 tools/test-relict-console.py control.log`.
+
+For the comparison, use `bash tools/build-relict-dyld-fixture.sh "$scratch/linked.macho" --libsystem` in place of the build command below. The link description supplies only the 15G77 install name and version; the runtime dependency must come from the actual cache. The main entry remains a breakpoint. A cache boundary report means the CPU selected a target in declared executable cache text, **before** executing it. It does not prove helper registration or main entry.
+
+On D10AP 15G77, `python3 tools/test-relict-console.py --libsystem linked.log` checks the observed caller (dyld+0xf1a4 return address) and target (0x18002ca8c). The latter matches the only 8-byte __mod_init_func entry in libSystem.B.dylib at cache file offset 0x2997c140: 0x4018002ca8c with the v2 delta mask removed. Single-step execution uses two hardware stops around the exact table search at dyld+0xf130, before match handling and at loop completion. The cache remains non-executable pending authenticated mapping and trap coverage.
+
 ## Real cache metadata and linked fixture
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 Prepare a new inventory from volume 0 of the original System image. The second argument is the APFS **byte offset** in that image, not a sector count. The tool requires libfsapfs.so.1 and libbfio. The four ordered records contain a presence byte and a [Darwin stat64](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/bsd/sys/stat.h#L309-L339). Guest device 1 is virtual. BSD flags and inode generation are unavailable and zero. This inventory carries no trust or execution authority.
 

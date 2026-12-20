@@ -324,6 +324,7 @@ struct trace_options {
     bool denial, credentials, region, diagnostic;
     uintptr_t stack_low, stack_high;
     uint64_t cache_base, cache_end;
+    const struct image *cache;
 };
 
 static uintptr_t build_stack(uintptr_t header, const char *path, struct trace_options *opts) {
@@ -641,33 +642,44 @@ static bool cache_stat(pid_t child, const struct trace_options *opts,
 // PTRACE_SINGLESTEP loses the exclusive reservation before STXR. Let the
 // guest CPU run the observed LDAXR/CBNZ/STXR/CBNZ loop as one unit. Stop
 // at either exit without changing the guest instructions or the lock.
-static bool run_lock_sequence(pid_t child, struct image dyld, struct user_pt_regs *r) {
+static bool run_bounded_sequence(pid_t child, struct image dyld, struct user_pt_regs *r) {
     static const uint32_t sequence[] = {0x885ffc09, 0x35000089, 0x88097c08, 0x35ffffa9};
     static const uint32_t sequence64[] = {0xc85fff49, 0xb5000089, 0xc809ff48, 0x35ffffa9};
     static const uint32_t release[] = {0x885f7c01, 0x8809fc1f, 0x35ffffc9};
     uintptr_t pc = r->pc;
     if (!exec_contains(dyld, pc, sizeof(sequence) + 8)) return false;
+    // 15G77 dyld+0xf130: a linear table search. The mismatch edge jumps
+    // directly to the increment and unsigned bounds check at +0x98. Execute
+    // only these two exact blocks, stopping before match handling or fallthrough.
+    static const uint32_t compare[] = {0xb9400789, 0x6b13013f, 0x54000481};
+    static const uint32_t advance[] = {0x9100239c, 0xeb17039f, 0x54fffb03};
+    bool scan = pc == dyld.base + 0xf130 && exec_contains(dyld, pc, 0xa8) &&
+        !memcmp((const void *)pc, compare, sizeof(compare)) &&
+        !memcmp((const void *)(pc + 0x98), advance, sizeof(advance)) &&
+        r->regs[23] >= r->regs[28] && r->regs[23] - r->regs[28] <= 1024 * 1024 &&
+        !(r->regs[23] & 7) && !(r->regs[28] & 7);
     bool unlock = !memcmp((const void *)pc, release, sizeof(release));
-    if (!unlock && memcmp((const void *)pc, sequence, sizeof(sequence)) &&
+    if (!scan && !unlock && memcmp((const void *)pc, sequence, sizeof(sequence)) &&
         memcmp((const void *)pc, sequence64, sizeof(sequence64))) return false;
     unsigned stops = unlock ? 1 : 2;
     struct user_hwdebug_state state = {0};
     struct iovec io = {&state, 8 + stops * sizeof(state.dbg_regs[0])};
     // Linux arm64 encode_ctrl_reg: four bytes, execute, EL0, enabled.
     for (unsigned i = 0; i < stops; ++i) {
-        state.dbg_regs[i].addr = pc + (unlock ? sizeof(release) : sizeof(sequence)) + i * 4;
+        state.dbg_regs[i].addr = scan ? pc + (i ? 0xa4 : 0x0c)
+                                     : pc + (unlock ? sizeof(release) : sizeof(sequence)) + i * 4;
         state.dbg_regs[i].ctrl = (15u << 5) | (2u << 1) | 1u;
     }
-    if (ptrace(PTRACE_SETREGSET, child, NT_ARM_HW_BREAK, &io)) sysfail("arm lock exit stops");
-    if (ptrace(PTRACE_CONT, child, 0, 0)) sysfail("run guest lock");
+    if (ptrace(PTRACE_SETREGSET, child, NT_ARM_HW_BREAK, &io)) sysfail("arm sequence exit stops");
+    if (ptrace(PTRACE_CONT, child, 0, 0)) sysfail("run guest sequence");
     siginfo_t si = stopped(child, SIGTRAP);
     *r = read_regs(child);
     if (si.si_code != TRAP_HWBKPT ||
         (r->pc != state.dbg_regs[0].addr && (unlock || r->pc != state.dbg_regs[1].addr)))
-        fail("unexpected lock stop");
+        fail("unexpected sequence stop");
     state.dbg_regs[0].ctrl = state.dbg_regs[1].ctrl = 0;
-    if (ptrace(PTRACE_SETREGSET, child, NT_ARM_HW_BREAK, &io)) sysfail("clear lock stops");
-    printf("Guest lock exit dyld+%#" PRIx64 "\n", (uint64_t)(r->pc - dyld.base));
+    if (ptrace(PTRACE_SETREGSET, child, NT_ARM_HW_BREAK, &io)) sysfail("clear sequence stops");
+    if (!scan) printf("Guest lock exit dyld+%#" PRIx64 "\n", (uint64_t)(r->pc - dyld.base));
     return true;
 }
 
@@ -709,9 +721,18 @@ static void trace_after_set_cthread(pid_t child, const struct image *dyld,
         if (opts->diagnostic && step && step % 32768 == 0)
             printf("Trace step=%u dyld+%#" PRIx64 " x0=%#" PRIx64 " x1=%#" PRIx64 "\n",
                    step, (uint64_t)(r.pc - dyld->base), (uint64_t)r.regs[0], (uint64_t)r.regs[1]);
+        // The cache's declared text is mapped read-only. Observe the branch
+        // before attempting the first instruction, never treating it as entry.
+        if (opts->diagnostic && !(r.pc & 3) && exec_contains(*opts->cache, r.pc, 4)) {
+            printf("Cache boundary: pc=%#" PRIx64 " offset=%#" PRIx64
+                   " lr=%#" PRIx64 " (stopped before execution)\n",
+                   (uint64_t)r.pc, (uint64_t)(r.pc - opts->cache_base),
+                   (uint64_t)r.regs[30]);
+            return;
+        }
         if (!exec_contains(*dyld, r.pc, 4))
             fail("execution left dyld text before the observation boundary");
-        if (opts->diagnostic && run_lock_sequence(child, *dyld, &r)) continue;
+        if (opts->diagnostic && run_bounded_sequence(child, *dyld, &r)) continue;
         if (emulate_thread_pointer_read(&r, u32((const uint8_t *)(uintptr_t)r.pc), thread)) {
             write_regs(child, &r);
             ++reads;
@@ -858,7 +879,7 @@ static void trace_after_set_cthread(pid_t child, const struct image *dyld,
                     pending_step = true;
                     continue;
                 }
-                if (opts->diagnostic && stats >= CACHE_FILES && clocks < 32 &&
+                if (opts->diagnostic && stats >= CACHE_FILES && clocks < 1024 &&
                     mach_selector(r, -3)) {
                     // XNU arm64/sleh.c handles -3 before the generic Mach table.
                     // D10AP uses 24 MHz. CLOCK_MONOTONIC excludes suspended time.
@@ -1013,7 +1034,8 @@ int main(int argc, char **argv) {
     free(dyld_path);
     free(cache_path);
     struct trace_options opts = {
-        .diagnostic = diagnostic, .denial = test_denial, .credentials = credentials, .region = region, .cache_base = cache.base, .cache_end = cache.high
+        .diagnostic = diagnostic, .denial = test_denial, .credentials = credentials,
+        .region = region, .cache_base = cache.base, .cache_end = cache.high, .cache = &cache
     };
     struct cache_record records[CACHE_FILES];
     if (trace_stat) {
