@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Check saved 15G77 QEMU output through the unanswered csops stop."""
+
+import argparse
+from pathlib import Path
+import re
+
+
+ADDRESS = r"0x[1-9a-f][0-9a-f]*"
+EXPECTED = (
+    ("commpage", r"Commpage: 0xfffffc000 read-only, version 3, ARM64/kernel page shift 14/14"),
+    ("image mappings", rf"Mapped: dyld=3 main=1 cache=3 \(inactive\) entry={ADDRESS} stack={ADDRESS}"),
+    ("task_self_trap", r"First trap: x16=-28 \(-28\) x8=0 dyld\+0x2d708"),
+    ("task_self_trap resume",
+     r"PASS: task_self_trap returned guest port 1; dyld executed its next instruction"),
+    ("mach_reply_port", r"Second trap: x16=-26 \(-26\) x8=[0-9]+ dyld\+0x2d6f0"),
+    ("mach_reply_port resume",
+     r"PASS: mach_reply_port returned guest port 2; dyld executed its next instruction"),
+    ("thread_selfid", r"Third trap: x16=372 \(372\) x8=[0-9]+ dyld\+0x2eb50"),
+    ("thread_selfid resume",
+     r"PASS: thread_selfid returned guest thread ID 1; dyld executed its next instruction"),
+    ("thread pointer call",
+     r"Fourth trap: x16=2147483648 \(-2147483648\) x8=[0-9]+ dyld\+0x2eeb4"),
+    ("thread pointer resume",
+     rf"PASS: set cthread self recorded guest TPIDRRO_EL0={ADDRESS}; "
+     r"dyld returned with unchanged x0 and condition flags"),
+    ("thread pointer read count", r"Emulated TPIDRRO_EL0 reads after set cthread: [0-9]+"),
+    ("csops", r"Fifth trap: x16=169 \(169\) x8=[0-9]+ dyld\+0x2ec28"),
+    ("csops status operands", rf"csops operands: pid=0 op=0 output={ADDRESS} size=4"),
+    ("unanswered stop", r"Stopped at the next dyld event without a reply"),
+    ("probe wait status", r"Relict probe guest wait status: 0"),
+    ("guest shutdown", r"\[\s*[0-9]+\.[0-9]+\] reboot: Power down"),
+)
+
+
+def check_trace(trace: str) -> None:
+    """Check event order and the stop boundary, not firmware or boot authenticity."""
+    lines = trace.splitlines()
+    if any(line.startswith("FAIL:") for line in lines):
+        raise ValueError("trace reports a failure")
+    starts = [index + 1 for index, line in enumerate(lines) if line == "mode=3"]
+    if len(starts) > 1:
+        raise ValueError("trace contains more than one thread pointer run")
+    # The test init runs earlier modes before mode 3. Do not use any of
+    # their events to complete a missing step in the thread pointer run.
+    start = starts[0] if starts else 0
+    for index, (label, pattern) in enumerate(EXPECTED, start):
+        if index >= len(lines) or re.fullmatch(pattern, lines[index]) is None:
+            raise ValueError(f"line {index + 1}: expected {label}")
+    if len(lines) != start + len(EXPECTED):
+        raise ValueError("unexpected output after guest shutdown")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("trace", type=Path, help="saved QEMU serial log or mode 3 block")
+    args = parser.parse_args()
+    try:
+        check_trace(args.trace.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"Trace check failed: {error}\n")
+    print("Trace check passed: 15G77 dyld stopped at an unanswered csops status query.")
+
+
+if __name__ == "__main__":
+    main()
