@@ -42,7 +42,21 @@ On the same 15G77 image under QEMU ARM64 Linux, dyld returned from `mach_reply_p
 
 The probe now maps a read-only commpage at `0xfffffc000`. The startup profile sets format version 3, initial spin count 1, and ARM64 user and kernel page shifts to 14 for the 16 KiB target. Runtime-dependent fields are zero and optional timekeeping capabilities are not advertised. See Apple's [field layout](https://github.com/apple-oss-distributions/xnu/blob/925687e1592f2ca08052622e35d1f61df4ad3c85/osfmk/arm/cpu_capabilities.h#L170-L188) and [initialization](https://github.com/apple-oss-distributions/xnu/blob/925687e1592f2ca08052622e35d1f61df4ad3c85/osfmk/arm/commpage/commpage.c#L71-L120).
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:19ac308e720fa56fcc6f5d0fc051cbced458de2c51513bfc7094cb8ad7c76698 -->
+
 With that page in place, `--reply-port` passed the prior memory fault and captured BSD selector 372 at dyld offset `0x2eb50`. Apple's [syscall table](https://github.com/apple-oss-distributions/xnu/blob/925687e1592f2ca08052622e35d1f61df4ad3c85/bsd/kern/syscalls.master#L565) identifies it as `thread_selfid`. The probe stopped without answering it. Verified in QEMU ARM64 Linux only.
+
+## Signing status evidence
+
+The `--thread-pointer` trace reached `csops(0, CS_OPS_STATUS, out, 4)` at `dyld+0x2ec28`. In [XNU 4570](https://github.com/apple-oss-distributions/xnu/blob/925687e1592f2ca08052622e35d1f61df4ad3c85/bsd/kern/kern_proc.c#L1938-L1943), PID zero names the current process. The [status reply](https://github.com/apple-oss-distributions/xnu/blob/925687e1592f2ca08052622e35d1f61df4ad3c85/bsd/kern/kern_proc.c#L1998-L2013) contains a 32-bit process flag word. It does not report the authenticity of the standalone loader file.
+
+Run `python3 tools/verify-macho-signature.py /path/to/dyld` for offline inspection. It checks the thin ARM64 image's embedded SHA-256 CodeDirectory and sealed slots. Where the image includes a CMS signature, `--anchors /path/to/trusted.pem` verifies the signature over the CodeDirectory and its certificate chain with OpenSSL against those caller-selected anchors. This is a cryptographic authentication result, not Apple execution policy or a Darwin process flag word.
+
+The original 15G77 dyld's 93 code-page hashes and sealed special slots match. Its CodeDirectory has the ad hoc flag and its CMS wrapper is empty. The probe's main Mach-O has no embedded signature, so no authenticated signing result was found for it either. The trace stops at `csops` without writing to the guest output buffer. Trust-cache validation and third-party execution policy are separate questions.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 

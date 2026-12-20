@@ -481,8 +481,13 @@ static void trace_after_set_cthread(pid_t child, const struct image *dyld,
         if (!WIFSTOPPED(status) || WSTOPSIG(status) != SIGTRAP ||
             stop_info(child).si_code != TRAP_TRACE) {
             printf("Emulated TPIDRRO_EL0 reads after set cthread: %u\n", reads);
-            if (decode_stop(child, dyld, "Fifth", status, &r))
+            if (decode_stop(child, dyld, "Fifth", status, &r)) {
+                if (r.regs[16] == 169)
+                    printf("csops operands: pid=%" PRId32 " op=%" PRIu32 " output=%#" PRIx64
+                           " size=%" PRIu64 "\n", (int32_t)r.regs[0], (uint32_t)r.regs[1],
+                           (uint64_t)r.regs[2], (uint64_t)r.regs[3]);
                 describe_next_message(child, r, reply_port);
+            }
             puts("Stopped at the next dyld event without a reply");
             return;
         }
