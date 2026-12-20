@@ -91,6 +91,35 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("invalid cache path offset", result.stdout)
 
+    def test_recursive_cache_alias_cycle_and_broken_edges(self):
+        def dylib(cmd, name):
+            return struct.pack("<6I8s", cmd, 32, 24, 0, 0, 0, name)
+
+        path = self.root / "sbin/launchd"
+        main = bytearray(path.read_bytes())
+        struct.pack_into("<II", main, 16, 2, 104)
+        path.write_bytes(main + dylib(0xC, b"/alias"))
+        base = 0x180000000
+        cache = struct.pack("<16s4I", b"dyld_v1   arm64", 32, 1, 64, 2)
+        cache += struct.pack("<3Q2I", base, 512, 256, 5, 5)
+        for start in (128, 131):
+            cache += struct.pack("<3Q2I", base + 32, 0, 0, start, 0)
+        cache += b"/A\0/alias\0"
+        image = struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 6, 4, 168, 0, 0)
+        image += struct.pack("<II16s4Q4I", 0x19, 72, b"__TEXT", base + 32,
+                             256, 288, 256, 5, 5, 0, 0)
+        image += dylib(0xD, b"/A") + dylib(0x8000001F, b"/A") + dylib(0x80000018, b"/opt")
+        for data, status, expected in (
+            (image, 0, "1 unique cached images; 2 dependency edges"),
+            (image.replace(dylib(0x80000018, b"/opt"), dylib(0xC, b"/req")), 1, "-> b'/req'"),
+            (image.replace(b"/A", b"/B"), 1, "install name disagrees"),
+            (image[:20] + struct.pack("<I", 512) + image[24:], 1, "oversized load-command"),
+        ):
+            self.put(CACHE, (cache.ljust(288, b"\0") + data).ljust(768, b"\0"))
+            result = self.run_preflight("--recursive")
+            self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+            self.assertIn(expected, result.stdout)
+
     def test_cache_file_bounds_are_checked(self):
         header = struct.pack("<16s4I", b"dyld_v1   arm64", 32, 1, 0, 0)
         self.put(CACHE, header + struct.pack("<3Q2I", 0x180000000, 64, 64, 5, 5))

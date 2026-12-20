@@ -14,7 +14,17 @@ cc -std=c11 -Wall -Wextra -Werror -O2 tools/relict-dyld-probe.c -o /tmp/relict-m
 /tmp/relict-map-launchd "$ROOT" --map-launchd
 ```
 
-Measured: 2/2 launchd and 151/151 SpringBoard direct imports match cache paths. The inventory reads [dyld 551 image records](https://github.com/apple-oss-distributions/dyld/blob/ca18cbd50ff50b10eb6e87bb74885ffddcfdb80c/launch-cache/dyld_cache_format.h#L33-L73). Required misses fail this cache-only check; weak misses are reported. It does not resolve aliases, rpaths, transitive imports or symbols. The mapper staged three segments each for launchd and dyld and three inactive cache mappings. It builds argv and apple vectors for /sbin/launchd and returns before entering guest code. CI uses artificial parser inputs only for these checks.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:976df7317f3cf35fd03bbd801ff1aa20c7eddf7290a2bb2438ee172433b609fd -->
+
+Measured: 2/2 launchd and 151/151 SpringBoard direct imports match cache paths. The inventory reads [dyld 551 image records](https://github.com/apple-oss-distributions/dyld/blob/ca18cbd50ff50b10eb6e87bb74885ffddcfdb80c/launch-cache/dyld_cache_format.h#L33-L73). Required misses fail this cache-only check; weak misses are reported. Use `--recursive` for transitive checks. The mapper staged three segments each for launchd and dyld and three inactive cache mappings. It builds argv and apple vectors for /sbin/launchd and returns before entering guest code. CI uses artificial parser inputs only for these checks.
+
+With `--recursive`, the inventory translates each unslid address through its cache mapping, checks the embedded ARM64 dylib and install name, and visits each address once. It follows [dyld 551 startup dependency types](https://github.com/apple-oss-distributions/dyld/blob/ca18cbd50ff50b10eb6e87bb74885ffddcfdb80c/src/ImageLoaderMachO.cpp#L1465-L1484) by exact cache path. On 15G77, launchd reached 38 distinct cached images (350 edges between cached libraries), and SpringBoard reached 569 (6,830 edges). These counts exclude the executables' own direct edges. This does not expand rpaths, resolve symbols or load libraries at runtime.
+
+The map-only check validated launchd's LC_MAIN entry at 0x10000e824 inside file-backed executable bytes. It did not transfer control there.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Critical path and exit criteria
 

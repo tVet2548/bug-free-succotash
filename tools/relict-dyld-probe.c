@@ -131,7 +131,11 @@ static bool exec_contains(struct image im, uintptr_t pc, size_t n) {
     }
     return false;
 }
-static struct image map_macho(const char *path, bool dylinker) {
+enum image_role { DYLINKER, FIXTURE, LAUNCHD };
+
+static struct image map_macho(const char *path, enum image_role role) {
+    bool dylinker = role == DYLINKER;
+    bool relative_entry = false;
     struct file file = open_image(path);
     const uint8_t *p = file.data;
     uint32_t n = u32(p + 16), cmds = u32(p + 20), type = u32(p + 12);
@@ -158,11 +162,15 @@ static struct image map_macho(const char *path, bool dylinker) {
                                 u64(cmd + 48), (int)u32(cmd + 60)};
             if (!s.size && s.bytes) fail("file bytes without virtual segment");
             if (s.size && (s.prot || s.bytes)) add_segment(&im, s, file);
-        } else if (dylinker && kind == 5) {  // LC_UNIXTHREAD
+        } else if (role != FIXTURE && kind == 5) {  // LC_UNIXTHREAD
             if (has_entry || length != 288 || u32(cmd + 8) != 6 || u32(cmd + 12) != 68)
-                fail("unsupported dyld thread state");
+                fail("unsupported ARM64 thread state");
             has_entry = true;
             im.entry = u64(cmd + 272);
+        } else if (role == LAUNCHD && kind == 0x80000028) {  // LC_MAIN
+            if (length != 24 || has_entry) fail("invalid launchd entry command");
+            has_entry = relative_entry = true;
+            im.entry = u64(cmd + 8);
         } else if (!dylinker && kind == 0xe) {  // LC_LOAD_DYLINKER
             static const char expected[] = "/usr/lib/dyld";
             if (length < 12) fail("truncated dylinker path");
@@ -207,6 +215,19 @@ static struct image map_macho(const char *path, bool dylinker) {
     if (dylinker) {
         im.entry = im.base + (im.entry - im.low);
         if (!exec_contains(im, im.entry, 4)) fail("dyld entry outside executable segment");
+    } else if (role == LAUNCHD) {
+        // dyld 551 getThreadPC uses the mapped header; getMain uses an
+        // ARM_THREAD_STATE64 PC. The main image here has zero slide.
+        if (!has_entry) fail("missing launchd entry");
+        if (relative_entry) {
+            if (im.entry > UINTPTR_MAX - im.header) fail("launchd entry overflow");
+            im.entry += im.header;
+        }
+        if (im.entry % 4 || !exec_contains(im, im.entry, 4) ||
+            (im.entry >= im.header && im.entry - im.header < 32ULL + cmds))
+            fail("invalid launchd entry address");
+        printf("Launchd %s entry=%#" PRIx64 " (map only)\n",
+               relative_entry ? "LC_MAIN" : "LC_UNIXTHREAD", im.entry);
     }
     close_image(file);
     return im;
@@ -587,11 +608,11 @@ int main(int argc, char **argv) {
     if (asprintf(&dyld_path, "%s/usr/lib/dyld", argv[1]) < 0 ||
         asprintf(&cache_path, "%s/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64", argv[1]) < 0)
         sysfail("construct firmware paths");
-    struct image dyld = map_macho(dyld_path, true);
+    struct image dyld = map_macho(dyld_path, DYLINKER);
     char *launchd_path = NULL;
     if (launchd && asprintf(&launchd_path, "%s/sbin/launchd", argv[1]) < 0)
         sysfail("construct launchd path");
-    struct image main = map_macho(launchd ? launchd_path : argv[2], false);
+    struct image main = map_macho(launchd ? launchd_path : argv[2], launchd ? LAUNCHD : FIXTURE);
     free(launchd_path);
     struct image cache = map_cache(cache_path);
     map_darwin_commpage();

@@ -12,7 +12,7 @@ PAGE = 0x4000
 CACHE = Path("System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64")
 
 
-def macho(kind, vmaddr, maximum):
+def macho(kind, vmaddr, maximum, *extra):
     segment = struct.pack("<II16s4Q4I", 0x19, 72, b"__TEXT", vmaddr, PAGE, 0, PAGE,
                           maximum, 5, 0, 0)
     if kind == 7:
@@ -20,8 +20,8 @@ def macho(kind, vmaddr, maximum):
         entry = struct.pack("<4I33Q2I", 5, 288, 6, 68, *([0] * 32), vmaddr + 0x1000, 0, 0)
     else:
         entry = struct.pack("<III20s", 0xE, 32, 12, b"/usr/lib/dyld\0")
-    commands = segment + entry
-    header = struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, kind, 2, len(commands), 0, 0)
+    commands = segment + entry + b"".join(extra)
+    header = struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, kind, 2 + len(extra), len(commands), 0, 0)
     return (header + commands).ljust(PAGE, b"\0")
 
 
@@ -61,11 +61,31 @@ def main():
         launchd = root / "sbin/launchd"
         launchd.parent.mkdir(exist_ok=True)
         cache_path.write_bytes(cache(5))
-        launchd.write_bytes(macho(2, 0x100000000, 5))
+        def lc_main(offset):
+            return struct.pack("<IIQQ", 0x80000028, 24, offset, 0)
+
+        base = 0x100000000
+        launchd.write_bytes(macho(2, base, 5, lc_main(0x1000)))
         result = subprocess.run([probe, root, "--map-launchd"], check=True,
                                 capture_output=True, text=True, timeout=10)
         if "argv[0]=/sbin/launchd apple[0]=executable_path=/sbin/launchd" not in result.stdout:
             raise AssertionError(result.stdout)
+        if "LC_MAIN entry=0x100001000" not in result.stdout:
+            raise AssertionError(result.stdout)
+        thread = struct.pack("<4I33Q2I", 5, 288, 6, 68, *([0] * 32), base + 0x2000, 0, 0)
+        launchd.write_bytes(macho(2, base, 5, thread))
+        result = subprocess.run([probe, root, "--map-launchd"], check=True,
+                                capture_output=True, text=True, timeout=10)
+        if "LC_UNIXTHREAD entry=0x100002000" not in result.stdout:
+            raise AssertionError(result.stdout)
+        for commands in ((), (lc_main(0),), (lc_main(0x1001),), (lc_main(PAGE),),
+                         (lc_main(2**64 - 1),), (lc_main(0x1000), lc_main(0x2000))):
+            launchd.write_bytes(macho(2, base, 5, *commands))
+            result = subprocess.run([probe, root, "--map-launchd"], capture_output=True,
+                                    text=True, timeout=10)
+            if result.returncode != 1 or "launchd entry" not in result.stderr:
+                raise AssertionError(result)
+        print("PASS: launchd entry forms, missing, header, alignment, range, overflow, duplicate")
         launchd.write_bytes(dylinker.read_bytes())
         result = subprocess.run([probe, root, "--map-launchd"], capture_output=True,
                                 text=True, timeout=10)
