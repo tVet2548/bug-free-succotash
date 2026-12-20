@@ -147,11 +147,13 @@ def verify_cms(cd, cms, anchors):
         result = subprocess.run(
             ["openssl", "cms", "-verify", "-verify_retcode", "-binary", "-inform", "DER",
              "-in", str(tmp / "cms"), "-content", str(tmp / "directory"),
+             "-signer", str(tmp / "signers"), "-certsout", str(tmp / "certs"),
              "-out", str(tmp / "verified"), "-CAfile", str(anchors.resolve()),
              "-no-CApath", "-no-CAstore", "-auth_level", "2", "-purpose", "any"],
             capture_output=True, timeout=30, check=False)
         require(result.returncode == 0, "CMS signature or explicit trust chain failed verification")
         require((tmp / "verified").read_bytes() == cd, "CMS authenticated different content")
+        return (tmp / "signers").read_bytes(), (tmp / "certs").read_bytes()
 
 
 def main():
