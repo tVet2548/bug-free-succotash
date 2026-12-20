@@ -59,7 +59,18 @@ struct reply relict_complete_trap(int32_t n, uint64_t a0, uint64_t a1, uint64_t 
     return reply;
 }
 
+// Mimic an Android 9 fatal handler: SIGSYS blocked and an uncached getpid
+// issued outside the guest call site. The handler cannot do buffered I/O.
+static void crash_handler_test(int signo) {
+    if (signo != SIGSEGV) _exit(78);
+    register long result __asm__("x0");
+    register long nr __asm__("x8") = __NR_getpid;
+    __asm__ volatile("svc #0" : "=r"(result) : "r"(nr) : "memory", "cc");
+    _exit(result > 0 ? 77 : 78);
+}
+
 static bool setup(void) {
+    const uintptr_t guest_pc = (uintptr_t)relict_svc_resume;
     const stack_t stack = {.ss_sp = signal_stack, .ss_size = sizeof(signal_stack)};
     struct sigaction sa = {.sa_sigaction = trap, .sa_flags = SA_SIGINFO | SA_ONSTACK};
     sigset_t unblocked;
@@ -72,7 +83,15 @@ static bool setup(void) {
         BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_AARCH64, 1, 0),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL),
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_getpid, 0, 1),
+        // Match only the known SVC site. Host getpid calls, including those
+        // in Android's crash handler, are outside this fixture boundary.
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_getpid, 0, 5),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+                 offsetof(struct seccomp_data, instruction_pointer)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)guest_pc, 0, 3),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+                 offsetof(struct seccomp_data, instruction_pointer) + 4),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)(guest_pc >> 32), 0, 1),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP | tag),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
     };
@@ -88,17 +107,26 @@ static bool setup(void) {
 
 int main(int argc, char **argv) {
     bool crash = argc == 2 && strcmp(argv[1], "--crash-test") == 0;
-    if (argc != 1 && !crash) return 2;
-    if (crash && setrlimit(RLIMIT_CORE, &(struct rlimit){0, 0}) != 0) {
+    bool crash_handler = argc == 2 && strcmp(argv[1], "--test-crash-handler-getpid") == 0;
+    if (argc != 1 && !crash && !crash_handler) return 2;
+    if ((crash || crash_handler) && setrlimit(RLIMIT_CORE, &(struct rlimit){0, 0}) != 0) {
         perror("FAIL: could not disable core dumps");
         return 1;
+    }
+    if (crash_handler) {
+        struct sigaction action = {.sa_handler = crash_handler_test, .sa_flags = SA_ONSTACK};
+        sigfillset(&action.sa_mask);
+        if (sigaction(SIGSEGV, &action, NULL) != 0) {
+            perror("FAIL: simulated crash handler");
+            return 1;
+        }
     }
     if (!relict_fixture_init()) return 1;
     if (!setup()) {
         perror("FAIL: fixture startup refused");
         return 1;
     }
-    if (crash) {
+    if (crash || crash_handler) {
         fputs("Child entering intentional fault\n", stderr);
         relict_guest_crash();
         return 1;
