@@ -361,21 +361,31 @@ static bool mach_selector(struct user_pt_regs r, int32_t selector) {
 }
 
 static void reply_and_step(pid_t child, struct image dyld, struct user_pt_regs r,
-                           uint32_t name, const char *trap_name) {
+                           uint64_t value, const char *trap_name, bool bsd) {
     uintptr_t resumed_at = r.pc;
     if (!exec_contains(dyld, resumed_at, 4) ||
         (u32((const uint8_t *)resumed_at) & 0xffe0001fu) == 0xd4000001u)
         fail("cannot prove resume without taking another SVC");
-    r.regs[0] = name;
+    // XNU's arm64 _SYSCALL_RET_UINT64_T path writes x0, zeros x1,
+    // and clears CPSR.C on entry (bsd/dev/arm/systemcalls.c).
+    const uint64_t carry = UINT64_C(1) << 29;
+    r.regs[0] = value;
+    if (bsd) {
+        r.regs[1] = 0;
+        r.pstate &= ~carry;
+    }
     write_regs(child, &r);
-    if (read_regs(child).regs[0] != name) fail("guest port writeback mismatch");
+    struct user_pt_regs returned = read_regs(child);
+    if (returned.regs[0] != value ||
+        (bsd && (returned.regs[1] != 0 || returned.pstate & carry)))
+        fail("guest syscall writeback mismatch");
     if (ptrace(PTRACE_SINGLESTEP, child, 0, 0) < 0) sysfail("resume one guest instruction");
     siginfo_t si = stopped(child, SIGTRAP);
     r = read_regs(child);
     if (si.si_code != TRAP_TRACE || r.pc == resumed_at || !exec_contains(dyld, r.pc, 4))
         fail("dyld resume did not produce a single-step stop in its text");
-    printf("PASS: %s returned guest port %u; dyld executed its next instruction\n",
-           trap_name, name);
+    printf("PASS: %s returned guest %s %" PRIu64 "; dyld executed its next instruction\n",
+           trap_name, bsd ? "thread ID" : "port", value);
 }
 
 static void describe_next_message(pid_t child, struct user_pt_regs r, uint32_t reply_port) {
@@ -398,7 +408,7 @@ static void describe_next_message(pid_t child, struct user_pt_regs r, uint32_t r
                header[3] == reply_port ? " (allocated reply port)" : "");
 }
 
-static void probe(struct image dyld, uintptr_t sp, bool trace_reply_port) {
+static void probe(struct image dyld, uintptr_t sp, bool trace_reply_port, bool trace_thread_id) {
     fflush(stdout);
     alarm(20);
     pid_t child = fork();
@@ -418,18 +428,28 @@ static void probe(struct image dyld, uintptr_t sp, bool trace_reply_port) {
     if (ptrace(PTRACE_CONT, child, 0, 0) < 0) sysfail("enter dyld");
     r = capture_trap(child, dyld, "First");
     if (!mach_selector(r, -28)) fail("first trap is not task_self_trap; no reply was written");
-    reply_and_step(child, dyld, r, TASK_PORT, "task_self_trap");
+    reply_and_step(child, dyld, r, TASK_PORT, "task_self_trap", false);
     if (trace_reply_port) {
         if (ptrace(PTRACE_CONT, child, 0, 0) < 0) sysfail("continue to second trap");
         r = capture_trap(child, dyld, "Second");
         if (!mach_selector(r, -26)) fail("second trap is not mach_reply_port; no reply was written");
         struct port_space ports = {.next = TASK_PORT + 1};
         uint32_t reply_port = allocate_reply_port(&ports);
-        reply_and_step(child, dyld, r, reply_port, "mach_reply_port");
+        reply_and_step(child, dyld, r, reply_port, "mach_reply_port", false);
         if (ptrace(PTRACE_CONT, child, 0, 0) < 0) sysfail("continue to third trap");
         r = capture_trap(child, dyld, "Third");
         describe_next_message(child, r, reply_port);
-        puts("Stopped at third trap without a reply");
+        if (trace_thread_id) {
+            // This child has exactly one guest thread; its ID never changes.
+            const uint64_t main_thread_id = 1;
+            if (r.regs[16] != 372) fail("third trap is not thread_selfid; no reply was written");
+            reply_and_step(child, dyld, r, main_thread_id, "thread_selfid", true);
+            if (ptrace(PTRACE_CONT, child, 0, 0) < 0) sysfail("continue to fourth trap");
+            capture_trap(child, dyld, "Fourth");
+            puts("Stopped at fourth trap without a reply");
+        } else {
+            puts("Stopped at third trap without a reply");
+        }
     }
     kill(child, SIGKILL);
     wait_child(child);
@@ -440,8 +460,9 @@ static void probe(struct image dyld, uintptr_t sp, bool trace_reply_port) {
 int main(int argc, char **argv) {
     bool map_only = argc == 4 && !strcmp(argv[3], "--map-only");
     bool trace_reply_port = argc == 4 && !strcmp(argv[3], "--reply-port");
-    if (argc != 3 && !map_only && !trace_reply_port) {
-        fprintf(stderr, "usage: %s PREPARED_ROOT IOS_MAIN_MACHO [--map-only|--reply-port]\n", argv[0]);
+    bool trace_thread_id = argc == 4 && !strcmp(argv[3], "--thread-id");
+    if (argc != 3 && !map_only && !trace_reply_port && !trace_thread_id) {
+        fprintf(stderr, "usage: %s PREPARED_ROOT IOS_MAIN_MACHO [--map-only|--reply-port|--thread-id]\n", argv[0]);
         return 2;
     }
     page = sysconf(_SC_PAGESIZE);
@@ -462,7 +483,7 @@ int main(int argc, char **argv) {
            dyld.count, main.count, cache.count, dyld.entry, sp);
     if (map_only) return 0;
 #ifdef __aarch64__
-    probe(dyld, sp, trace_reply_port);
+    probe(dyld, sp, trace_reply_port || trace_thread_id, trace_thread_id);
 #else
     fail("dyld execution requires Linux AArch64");
 #endif
