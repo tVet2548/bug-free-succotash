@@ -2,6 +2,7 @@ package com.iosvm.u11plus
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.system.Os
@@ -19,12 +20,14 @@ import java.io.IOException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
-class ProbeActivity : AppCompatActivity() {
+open class ProbeActivity : AppCompatActivity() {
+    protected open val launchScreen = false
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        title = "Relict SIGSYS probe"
+        title = if (launchScreen) "Relict" else "Relict SIGSYS probe"
         val result = TextView(this).apply {
-            text = "Run the probe to test SIGSYS in the app's process context."
+            text = if (launchScreen) "Start the bundled ARM64 test guest."
+                else "Run the probe to test SIGSYS in the app's process context."
             setTextIsSelectable(true)
         }
         val copy = Button(this).apply {
@@ -35,42 +38,56 @@ class ProbeActivity : AppCompatActivity() {
                     ?.setPrimaryClip(ClipData.newPlainText("Relict probe", result.text))
             }
         }
-        val run = Button(this).apply {
-            text = "Run probe"
-            setOnClickListener {
-                isEnabled = false
-                copy.isEnabled = false
-                result.text = "Running…"
-                lifecycleScope.launch {
-                    result.text = withContext(Dispatchers.IO) { runProbe() }
-                    copy.isEnabled = true
-                    isEnabled = true
-                }
+        val run = Button(this).apply { text = if (launchScreen) "Start" else "Run probe" }
+        val crash = Button(this).apply { text = "Test child crash" }
+        fun start(crashTest: Boolean) {
+            run.isEnabled = false
+            crash.isEnabled = false
+            copy.isEnabled = false
+            result.text = "Running…"
+            lifecycleScope.launch {
+                result.text = withContext(Dispatchers.IO) { runChild(crashTest) }
+                copy.isEnabled = true
+                run.isEnabled = true
+                crash.isEnabled = true
             }
         }
+        run.setOnClickListener { start(false) }
+        crash.setOnClickListener { start(true) }
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val pad = (16 * resources.displayMetrics.density).toInt()
             setPadding(pad, pad, pad, pad)
             addView(run)
+            if (launchScreen) {
+                addView(crash)
+                addView(Button(this@ProbeActivity).apply {
+                    text = "Run probe"
+                    setOnClickListener {
+                        startActivity(Intent(this@ProbeActivity, ProbeActivity::class.java))
+                    }
+                })
+            }
             addView(copy)
             addView(result)
         }
         setContentView(ScrollView(this).apply { addView(panel) })
     }
 
-    private fun runProbe(): String {
+    private fun runChild(crashTest: Boolean): String {
         val uname = Os.uname()
         val header = "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})\n" +
             "Probe ABI: arm64-v8a; device ABIs: ${Build.SUPPORTED_ABIS.joinToString()}\n" +
             "uname: ${uname.sysname} ${uname.release} ${uname.version} ${uname.machine}"
-        val executable = File(applicationInfo.nativeLibraryDir, "librelict_probe.so")
-        val log = File(filesDir, "relict-probe.log")
+        val binary = if (launchScreen) "librelict_guest.so" else "librelict_probe.so"
+        val executable = File(applicationInfo.nativeLibraryDir, binary)
+        val log = File(filesDir, if (launchScreen) "relict-guest.log" else "relict-probe.log")
         val body = try {
             if (!executable.isFile || !executable.canExecute()) {
                 throw IOException("Probe missing or not executable: ${executable.absolutePath}")
             }
-            val child = ProcessBuilder(executable.absolutePath).redirectErrorStream(true).start()
+            val command = listOf(executable.absolutePath) + if (crashTest) listOf("--crash-test") else emptyList()
+            val child = ProcessBuilder(command).redirectErrorStream(true).start()
             val collect = FutureTask {
                 child.inputStream.buffered().use { input ->
                     val lines = mutableListOf<String>()
@@ -101,7 +118,9 @@ class ProbeActivity : AppCompatActivity() {
                 val lines = collect.get(2, TimeUnit.SECONDS)
                 val passed = exited && child.exitValue() == 0 && lines.any { it.startsWith("PASS:") }
                 val verdict = when {
-                    passed -> "PASS"
+                    crashTest && exited && child.exitValue() == 139 &&
+                        lines.contains("Child entering intentional fault") -> "PASS: child fault isolated"
+                    passed && !crashTest -> "PASS"
                     !exited -> "FAIL: probe timed out"
                     else -> "FAIL: probe exit ${child.exitValue()}"
                 }

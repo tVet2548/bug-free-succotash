@@ -2,7 +2,10 @@
 name = "core_sandbox"
 version = "0.1.0"
 edition = "2021"
-description = "Userspace VFS Path Redirector and ARM64 Mach-O validator for iOS 11.4.1 Android 9 VM"
+description = "Userspace VFS path resolver"
+
+[features]
+legacy-macho = []
 
 [lib]
 name = "core_sandbox"

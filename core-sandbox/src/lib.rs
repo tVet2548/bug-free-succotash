@@ -1,3 +1,5 @@
+#[cfg(feature = "legacy-macho")]
+#[path = "../../XNU-Vestige/native/macho.rs"]
 pub mod macho;
 pub mod vfs;
 
@@ -5,9 +7,11 @@ use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::panic::catch_unwind;
 use std::path::Path;
+#[cfg(feature = "legacy-macho")]
 use std::slice;
 use std::sync::{Mutex, OnceLock};
 
+#[cfg(feature = "legacy-macho")]
 use macho::{build_minimal_arm64_stub, validate_macho_arm64};
 use vfs::SandboxVfs;
 
@@ -138,6 +142,7 @@ pub extern "C" fn sandbox_resolve_path(
     .unwrap_or(-99)
 }
 
+#[cfg(feature = "legacy-macho")]
 #[no_mangle]
 pub extern "C" fn sandbox_validate_macho(data_ptr: *const u8, data_len: usize) -> i32 {
     catch_unwind(|| {
@@ -195,9 +200,12 @@ pub extern "C" fn sandbox_self_test(sandbox_root: *const c_char) -> i32 {
             return -12;
         }
 
-        let stub = build_minimal_arm64_stub();
-        if sandbox_validate_macho(stub.as_ptr(), stub.len()) != 0 {
-            return -13;
+        #[cfg(feature = "legacy-macho")]
+        {
+            let stub = build_minimal_arm64_stub();
+            if sandbox_validate_macho(stub.as_ptr(), stub.len()) != 0 {
+                return -13;
+            }
         }
 
         set_last_error("");

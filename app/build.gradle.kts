@@ -6,7 +6,7 @@ plugins {
 android {
     namespace = "com.iosvm.u11plus"
     compileSdk = 34
-    ndkVersion = "25.2.9519653"
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "com.iosvm.u11plus"
@@ -47,6 +47,8 @@ android {
         }
     }
 
+    sourceSets.getByName("main").jniLibs.setSrcDirs(listOf("relict-native"))
+
     buildFeatures {
         viewBinding = true
     }
@@ -73,6 +75,4 @@ dependencies {
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.2")
-    implementation("org.apache.commons:commons-compress:1.26.2")
-    implementation("org.tukaani:xz:1.9")
 }

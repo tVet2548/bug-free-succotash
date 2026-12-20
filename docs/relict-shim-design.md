@@ -6,7 +6,13 @@
 
 The ikernel-like approach credits iDroid as its inspiration.
 
-**Scope.** Native arm64 iOS userland on non-root Android 9, without guest-kernel boot, is a proposal. The checkout currently contains a D10AP instruction interpreter and XNU boot path ([machine interface](../core-vm/include/d10ap_machine.h)); native iOS userland has not been demonstrated here.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:e28c17c9d93cdcd4b7295ba5b3529a73748b965fe45fc4f1f4973ad6f84e03eb -->
+
+**Scope.** Native arm64 iOS userland on non-root Android 9, without guest-kernel boot, is a proposal. The checkout currently contains a D10AP instruction interpreter and XNU boot path ([machine interface](../XNU-Vestige/native/include/d10ap_machine.h)); native iOS userland has not been demonstrated here.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 **ABI.** Common Darwin arm64 wrappers issue `svc #0x80`, with a signed selector in `x16`: negative numbers generally select Mach traps, nonnegative numbers BSD calls; special platform selectors exist. Linux arm64 uses `w8`; the SVC immediate does not select Darwin. An unfiltered iOS call can execute an unintended Linux syscall with guest arguments, return `ENOSYS`, or be blocked by Android policy. Translate BSD return/error and carry conventions and Mach return values. [Darwin wrappers](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/osfmk/mach/arm/syscall_sw.h) · [XNU dispatch](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/osfmk/arm64/sleh.c#L1173) · [Linux entry](https://github.com/torvalds/linux/blob/v4.9/arch/arm64/kernel/entry.S#L740).
 

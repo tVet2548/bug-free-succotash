@@ -1,5 +1,5 @@
 //! Host-testable Darwin dispatch. Adapters own register capture and ABI writeback.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use core_sandbox::vfs::normalize_guest_path;
 use std::collections::BTreeMap;
@@ -364,3 +364,8 @@ impl Kernel {
         Ok(0)
     }
 }
+
+// The fixture module exposes an integer-only C ABI; the dispatcher stays safe Rust.
+#[cfg(feature = "fixture")]
+#[allow(unsafe_code)]
+mod fixture;

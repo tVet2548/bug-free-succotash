@@ -29,11 +29,7 @@
 
         <activity android:name=".ProbeActivity" android:exported="false" />
 
-        <activity
-            android:name=".VmDisplayActivity"
-            android:exported="false"
-            android:screenOrientation="portrait"
-            android:theme="@style/Theme.Ios11VmDisplay" />
+
 
     </application>
 </manifest>
