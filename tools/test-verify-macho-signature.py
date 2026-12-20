@@ -16,7 +16,7 @@ class SignatureTests(unittest.TestCase):
         base = 0x100000000
 
         def check(expected, *, copies=1, parent=b"__TEXT", flags=0, start=512,
-                  address=base + 512, sealed=plist):
+                  address=base + 512, sealed=plist, external=False):
             # Recompute the page seal each time to exercise the independent slot check.
             section = struct.pack("<16s16sQQ8I", b"__info_plist", parent, address,
                                   len(plist), start, 0, 0, 0, flags, 0, 0, 0)
@@ -34,7 +34,12 @@ class SignatureTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as name:
                 path = Path(name) / "image"
                 path.write_bytes(page + struct.pack(">5I", 0xFADE0CC0, 132, 1, 0, 20) + cd)
-                result = subprocess.run([sys.executable, str(TOOL), str(path)],
+                args = [sys.executable, str(TOOL), str(path)]
+                if external:
+                    info = Path(name) / "Info.plist"
+                    info.write_bytes(plist)
+                    args.extend(["--info-plist", str(info)])
+                result = subprocess.run(args,
                                         text=True, capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 1)
             self.assertIn(expected, result.stderr)
@@ -45,9 +50,44 @@ class SignatureTests(unittest.TestCase):
         check("special slot 1 hash mismatch", sealed=plist[:-1])
         check("missing data for sealed special slot 1", copies=0)
         check("duplicate Info.plist", copies=2)
+        check("ambiguous special slot 1", external=True)
+        check("no embedded CMS signature", copies=0, external=True)
         for invalid in (dict(parent=b"__DATA"), dict(flags=1), dict(address=base),
                         dict(start=4095, address=base + 4095)):
             check("invalid file-backed Info.plist", **invalid)
+
+    def test_external_bundle_seals(self):
+        info, resources = b"binary plist bytes", b"resource directory\n"
+        page = bytearray(4096)
+        struct.pack_into("<8I", page, 0, 0xFEEDFACF, 0x0100000C, 0, 2, 1, 16, 0, 0)
+        struct.pack_into("<4I", page, 32, 0x1D, 16, len(page), 196)
+        cd = (struct.pack(">9I4BI", 0xFADE0C02, 176, 0x20001, 2, 144, 44, 3, 1,
+                          len(page), 32, 2, 0, 12, 0) + b"app\0"
+              + hashlib.sha256(resources).digest() + bytes(32)
+              + hashlib.sha256(info).digest() + hashlib.sha256(page).digest())
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            image = tmp / "image"
+            image.write_bytes(page + struct.pack(">5I", 0xFADE0CC0, 196, 1, 0, 20) + cd)
+
+            def check(plist, manifest, expected):
+                args = [sys.executable, str(TOOL), str(image)]
+                for flag, data in (("--info-plist", plist), ("--code-resources", manifest)):
+                    if data is not None:
+                        path = tmp / flag
+                        path.write_bytes(data)
+                        args.extend([flag, str(path)])
+                result = subprocess.run(args, text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(expected, result.stderr)
+                self.assertEqual("CodeDirectory integrity:" in result.stdout,
+                                 expected == "no embedded CMS signature")
+
+            check(info, resources, "no embedded CMS signature")
+            check(None, resources, "missing data for sealed special slot 1")
+            check(info, None, "missing data for sealed special slot 3")
+            check(info + b" ", resources, "special slot 1 hash mismatch")
+            check(info, resources.rstrip(), "special slot 3 hash mismatch")
 
     def test_integrity_and_explicit_cms_trust_are_separate(self):
         with tempfile.TemporaryDirectory() as name:

@@ -132,7 +132,7 @@ static bool exec_contains(struct image im, uintptr_t pc, size_t n) {
     }
     return false;
 }
-enum image_role { DYLINKER, FIXTURE, LAUNCHD, FRESH_FIXTURE };
+enum image_role { DYLINKER, FIXTURE, SYSTEM_MAIN, FRESH_FIXTURE };
 
 static struct image map_macho(const char *path, enum image_role role) {
     bool dylinker = role == DYLINKER;
@@ -168,13 +168,13 @@ static struct image map_macho(const char *path, enum image_role role) {
                                 u64(cmd + 48), (int)u32(cmd + 60)};
             if (!s.size && s.bytes) fail("file bytes without virtual segment");
             if (s.size && (s.prot || s.bytes)) add_segment(&im, s, file);
-        } else if ((dylinker || role == LAUNCHD) && kind == 5) {  // LC_UNIXTHREAD
+        } else if ((dylinker || role == SYSTEM_MAIN) && kind == 5) {  // LC_UNIXTHREAD
             if (has_entry || length != 288 || u32(cmd + 8) != 6 || u32(cmd + 12) != 68)
                 fail("unsupported ARM64 thread state");
             has_entry = true;
             im.entry = u64(cmd + 272);
-        } else if (role == LAUNCHD && kind == 0x80000028) {  // LC_MAIN
-            if (length != 24 || has_entry) fail("invalid launchd entry command");
+        } else if (role == SYSTEM_MAIN && kind == 0x80000028) {  // LC_MAIN
+            if (length != 24 || has_entry) fail("invalid system executable entry command");
             has_entry = relative_entry = true;
             im.entry = u64(cmd + 8);
         } else if (!dylinker && kind == 0xe) {  // LC_LOAD_DYLINKER
@@ -210,9 +210,9 @@ static struct image map_macho(const char *path, enum image_role role) {
         uint8_t *p = (uint8_t *)(im.base + (s.va - im.low));
         if (mprotect(p, s.size, PROT_READ | PROT_WRITE) < 0) sysfail("stage segment");
         memcpy(p, file.data + s.off, s.bytes);
-        // Keep launchd non-executable while its process identity is unverified.
+        // Keep the system executable non-executable while its process identity is unverified.
         // The declared protections still describe where its entry should be.
-        int prot = role == LAUNCHD ? s.prot & ~PROT_EXEC : s.prot;
+        int prot = role == SYSTEM_MAIN ? s.prot & ~PROT_EXEC : s.prot;
         if (prot & PROT_EXEC) __builtin___clear_cache((char *)p, (char *)p + s.bytes);
         if (mprotect(p, s.size, prot) < 0) sysfail("protect Mach-O segment");
         if (!s.off && s.bytes >= 32u + (uint64_t)cmds && (s.prot & PROT_READ)) {
@@ -224,18 +224,21 @@ static struct image map_macho(const char *path, enum image_role role) {
     if (dylinker) {
         im.entry = im.base + (im.entry - im.low);
         if (!exec_contains(im, im.entry, 4)) fail("dyld entry outside executable segment");
-    } else if (role == LAUNCHD) {
+    } else if (role == SYSTEM_MAIN) {
         // dyld 551 getThreadPC uses the mapped header; getMain uses an
         // ARM_THREAD_STATE64 PC. The main image here has zero slide.
-        if (!has_entry) fail("missing launchd entry");
+        if (!has_entry) fail("missing system executable entry");
         if (relative_entry) {
-            if (im.entry > UINTPTR_MAX - im.header) fail("launchd entry overflow");
+            if (im.entry > UINTPTR_MAX - im.header) fail("system executable entry overflow");
             im.entry += im.header;
         }
         if (im.entry % 4 || !exec_contains(im, im.entry, 4) ||
             (im.entry >= im.header && im.entry - im.header < 32ULL + cmds))
-            fail("invalid launchd entry address");
-        printf("Launchd %s entry=%#" PRIx64 " (map only)\n",
+            fail("invalid system executable entry address");
+        const char *name = strrchr(path, '/');
+        name = name ? name + 1 : path;
+        printf("%s %s entry=%#" PRIx64 " (map only)\n",
+               !strcmp(name, "launchd") ? "Launchd" : name,
                relative_entry ? "LC_MAIN" : "LC_UNIXTHREAD", im.entry);
     }
     close_image(file);
@@ -1133,9 +1136,15 @@ int main(int argc, char **argv) {
         return 0;
     }
 #endif
-    bool map_launchd = argc == 3 && !strcmp(argv[2], "--map-launchd");
+    const char *system_path = NULL;
+    if (argc == 3) {
+        if (!strcmp(argv[2], "--map-launchd")) system_path = "/sbin/launchd";
+        if (!strcmp(argv[2], "--map-springboard"))
+            system_path = "/System/Library/CoreServices/SpringBoard.app/SpringBoard";
+        if (!strcmp(argv[2], "--map-backboardd")) system_path = "/usr/libexec/backboardd";
+    }
     bool launchd_console = argc == 5 && !strcmp(argv[2], "--launchd") && !strcmp(argv[3], "--console");
-    bool launchd = map_launchd || launchd_console;
+    if (launchd_console) system_path = "/sbin/launchd";
     bool map_only = argc == 4 && !strcmp(argv[3], "--map-only");
     bool trace_reply_port = argc == 4 && !strcmp(argv[3], "--reply-port");
     bool trace_thread_id = argc == 4 && !strcmp(argv[3], "--thread-id");
@@ -1146,8 +1155,9 @@ int main(int argc, char **argv) {
     bool credentials = region || (argc == 4 && !strcmp(argv[3], "--credentials"));
     bool test_denial = credentials || (argc == 4 && !strcmp(argv[3], "--test-csops-denial"));
     bool trace_thread_pointer = test_denial || (argc == 4 && !strcmp(argv[3], "--thread-pointer"));
-    if (!map_launchd && !map_only && !trace_reply_port && !trace_thread_id && !trace_thread_pointer) {
-        fprintf(stderr, "usage: %s PREPARED_ROOT --map-launchd | --launchd --console METADATA | IOS_MAIN_MACHO "
+    bool fixture_mode = map_only || trace_reply_port || trace_thread_id || trace_thread_pointer;
+    if (!system_path && (!fixture_mode || !strncmp(argv[2], "--", 2))) {
+        fprintf(stderr, "usage: %s PREPARED_ROOT --map-launchd | --map-springboard | --map-backboardd | --launchd --console METADATA | IOS_MAIN_MACHO "
                         "[--map-only|--reply-port|--thread-id|--thread-pointer|--test-csops-denial|--credentials|--region|--cache-stat METADATA|--cache-data METADATA|--console METADATA]\n", argv[0]);
         return 2;
     }
@@ -1159,11 +1169,12 @@ int main(int argc, char **argv) {
         asprintf(&cache_path, "%s/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64", argv[1]) < 0)
         sysfail("construct firmware paths");
     struct image dyld = map_macho(dyld_path, DYLINKER);
-    char *launchd_path = NULL;
-    if (launchd && asprintf(&launchd_path, "%s/sbin/launchd", argv[1]) < 0)
-        sysfail("construct launchd path");
-    struct image main = map_macho(launchd ? launchd_path : argv[2], launchd ? LAUNCHD : credentials ? FRESH_FIXTURE : FIXTURE);
-    free(launchd_path);
+    char *main_path = NULL;
+    if (system_path && asprintf(&main_path, "%s%s", argv[1], system_path) < 0)
+        sysfail("construct system executable path");
+    struct image main = map_macho(system_path ? main_path : argv[2],
+                                  system_path ? SYSTEM_MAIN : credentials ? FRESH_FIXTURE : FIXTURE);
+    free(main_path);
     size_t cache_size;
     struct image cache = map_cache(cache_path, &cache_size, private_data);
     map_darwin_commpage();
@@ -1172,7 +1183,7 @@ int main(int argc, char **argv) {
     struct trace_options opts = {
         .diagnostic = diagnostic, .denial = test_denial, .credentials = credentials,
         .region = region, .cache_base = cache.base, .cache_end = cache.high, .cache = &cache,
-        .launchd = launchd ? &main : NULL
+        .launchd = launchd_console ? &main : NULL
     };
     struct cache_record records[CACHE_FILES];
     if (trace_stat) {
@@ -1190,10 +1201,10 @@ int main(int argc, char **argv) {
     if (region && (cache.segments[0].va != cache.base || cache.segments[0].off ||
                    !(cache.segments[0].prot & PROT_READ)))
         fail("cache header is not the first readable mapping");
-    uintptr_t sp = build_stack(main.header, launchd ? "/sbin/launchd" : "/relict/entry-probe", &opts);
+    uintptr_t sp = build_stack(main.header, system_path ? system_path : "/relict/entry-probe", &opts);
     printf("Mapped: dyld=%zu main=%zu cache=%zu (inactive) entry=%#" PRIx64 " stack=%#" PRIxPTR "\n",
            dyld.count, main.count, cache.count, dyld.entry, sp);
-    if (map_launchd) {
+    if (system_path && !launchd_console) {
         const uint64_t *words = (const uint64_t *)sp;
         printf("Map only: argv[0]=%s apple[0]=%s\n",
                (const char *)(uintptr_t)words[2], (const char *)(uintptr_t)words[5]);

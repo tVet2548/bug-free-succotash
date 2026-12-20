@@ -1,5 +1,7 @@
 #pragma once
 
+#include "frame_mailbox.h"
+
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -87,6 +89,16 @@ public:
     bool isVsyncEnabled() const { return vsyncEnabled_; }
 
     void setReduceShaderLoad(bool reduce);
+
+    // Begin/present on the EGL thread. A new stream or shutdown revokes
+    // previous producer tokens. Submission alone does not signal a swap.
+    uint64_t beginBgraStream() { return initialized_ ? frames_.begin() : 0; }
+    bool submitBgra(uint64_t token, const ReadyBgraFrame& frame) {
+        return frames_.submit(token, frame);
+    }
+    bool presentLatestBgra(int32_t surfaceWidth, int32_t surfaceHeight,
+                           int32_t bottomReservedPx, const FramePresentedCallback& onPresented);
+
     bool presentLinearFramebuffer(const uint8_t* guestFbRgba,
                                   int32_t surfaceWidth,
                                   int32_t surfaceHeight,
@@ -125,6 +137,7 @@ private:
     void* eglSurface_ = nullptr;
     void* eglImage_ = nullptr;
     AHardwareBuffer* hwBuffer_ = nullptr;
+    FrameMailbox frames_;
     uint32_t ahbStridePixels_ = 0;
     uint32_t textureId_ = 0;
     uint32_t quadBuffer_ = 0;

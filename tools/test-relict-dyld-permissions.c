@@ -27,7 +27,7 @@ static void check_permissions(uintptr_t target, const char *expected) {
 int main(int argc, char **argv) {
     if (argc != 4) fail("expected launchd, dyld and cache fixture paths");
     page = sysconf(_SC_PAGESIZE);
-    struct image launchd = map_macho(argv[1], LAUNCHD);
+    struct image launchd = map_macho(argv[1], SYSTEM_MAIN);
     struct image dyld = map_macho(argv[2], DYLINKER);
     size_t size;
     struct image cache = map_cache(argv[3], &size, true);

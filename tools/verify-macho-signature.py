@@ -157,12 +157,23 @@ def verify_cms(cd, cms, anchors):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
+    parser.add_argument("--info-plist", type=Path,
+                        help="exact bundle Info.plist bytes sealed by special slot 1")
+    parser.add_argument("--code-resources", type=Path,
+                        help="exact _CodeSignature/CodeResources manifest sealed by slot 3; "
+                             "does not verify the individual resources")
     parser.add_argument("--anchors", type=Path,
                         help="PEM trust anchors explicitly selected by the caller for CMS authentication")
     args = parser.parse_args()
     try:
         image = args.image.read_bytes()
         offset, slots = signature_slots(image)
+        # CSSLOT_INFOSLOT and CSSLOT_RESOURCEDIR cover the original bytes.
+        # Never replace an embedded value or reserialize a bundle plist.
+        for slot, path in ((1, args.info_plist), (3, args.code_resources)):
+            if path is not None:
+                require(slot not in slots, f"ambiguous special slot {slot}")
+                slots[slot] = path.read_bytes()
         cd, count, flags = check_code_directory(image, offset, slots)
         print(f"CodeDirectory integrity: {count} SHA-256 code pages and sealed slots match "
               f"(flags={flags:#x}).", flush=True)

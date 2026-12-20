@@ -666,6 +666,14 @@ void Metal2GlesPresenter::setReduceShaderLoad(bool reduce) {
     reduceShaderLoad_ = reduce;
 }
 
+bool Metal2GlesPresenter::presentLatestBgra(int32_t surfaceWidth, int32_t surfaceHeight,
+                                            int32_t bottomReservedPx,
+                                            const FramePresentedCallback& onPresented) {
+    if (!initialized_ || surfaceWidth <= 0 || surfaceHeight <= 0) return false;
+    return presentLinearFramebuffer(frames_.takeLatest(), surfaceWidth, surfaceHeight,
+                                    bottomReservedPx, onPresented);
+}
+
 bool Metal2GlesPresenter::presentLinearFramebuffer(const uint8_t* guestFbRgba,
                                                    int32_t surfaceWidth,
                                                    int32_t surfaceHeight,
@@ -714,6 +722,7 @@ bool Metal2GlesPresenter::presentLinearFramebuffer(const uint8_t* guestFbRgba,
 }
 
 void Metal2GlesPresenter::shutdown() {
+    frames_.stop();
     initialized_ = false;
     if (eglDisplay_) {
         EGLDisplay dpy = static_cast<EGLDisplay>(eglDisplay_);

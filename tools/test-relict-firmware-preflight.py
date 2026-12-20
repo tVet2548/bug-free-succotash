@@ -1,6 +1,7 @@
 """Targeted CLI regressions for Relict's read-only firmware inventory."""
 import plistlib
 from pathlib import Path
+import runpy
 import struct
 import subprocess
 import sys
@@ -66,6 +67,64 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("expected iOS 11.4.1 (15G77)", result.stdout)
         self.assertIn("FAIL sbin/launchd: path resolves outside", result.stdout)
+
+    def install_jobs(self):
+        self.put("usr/libexec/backboardd", (self.root / "sbin/launchd").read_bytes())
+        self.put("System/Library/CoreServices/SpringBoard.app/Info.plist", plistlib.dumps({
+            "CFBundleIdentifier": "com.apple.springboard", "CFBundleExecutable": "SpringBoard",
+            "CFBundlePackageType": "APPL", "CFBundleName": "SpringBoard",
+        }))
+        # Use the pinned service inventory as a baseline for targeted mutations.
+        jobs = runpy.run_path(str(TOOL))["JOBS"]
+        for label, job in jobs.items():
+            self.put(f"System/Library/LaunchDaemons/{label}.plist",
+                     plistlib.dumps(job, fmt=plistlib.FMT_BINARY))
+        return jobs
+
+    def test_jobs_include_backboardd_in_recursive_imports(self):
+        self.install_jobs()
+        cache = struct.pack("<16s4I", b"dyld_v1   arm64", 32, 1, 64, 1)
+        cache += struct.pack("<3Q2I", 0x180000000, 128, 0, 5, 5)
+        cache += struct.pack("<3Q2I", 0x180000000, 0, 0, 96, 0)
+        self.put(CACHE, cache + b"/libA\0".ljust(32, b"\0"))
+        result = self.run_preflight("--jobs", "--recursive")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("34 MachServices declared", result.stdout)
+        self.assertIn("20 MachServices declared", result.stdout)
+        self.assertIn("usr/libexec/backboardd: 0 unique cached images", result.stdout)
+        image = self.root / "usr/libexec/backboardd"
+        main = bytearray(image.read_bytes())
+        struct.pack_into("<II", main, 16, 2, 104)
+        image.write_bytes(main + struct.pack("<6I8s", 0xC, 32, 24, 0, 0, 0, b"/libB"))
+        result = self.run_preflight("--jobs", "--recursive")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("FAIL outside cache index: b'/libB'", result.stdout)
+
+    def test_jobs_reject_changed_launch_contracts(self):
+        jobs = self.install_jobs()
+        spring = jobs["com.apple.SpringBoard"]
+        back = jobs["com.apple.backboardd"]
+        services = back["MachServices"].copy()
+        services["com.apple.CARenderServer"] = {"ResetAtClose": 1}
+        for job, updates, field in (
+            (spring, {"Program": "/other"}, "unexpected field 'Program'"),
+            (back, {"ProgramArguments": ["/sbin/launchd"]}, "ProgramArguments"),
+            (spring, {"RunAtLoad": 1}, "RunAtLoad"),
+            (back, {"MachServices": services}, "MachServices.com.apple.CARenderServer.ResetAtClose"),
+            (spring, {"EmbeddedHomeScreen": False}, "EmbeddedHomeScreen"),
+        ):
+            with self.subTest(field=field):
+                path = self.put(f"System/Library/LaunchDaemons/{job['Label']}.plist",
+                                plistlib.dumps({**job, **updates}))
+                result = self.run_preflight("--jobs")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(field, result.stdout)
+                path.write_bytes(plistlib.dumps(job))
+        self.put("System/Library/CoreServices/SpringBoard.app/Info.plist",
+                 plistlib.dumps({"CFBundleIdentifier": "com.apple.SpringBoard"}))
+        result = self.run_preflight("--jobs")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("CFBundleIdentifier: expected 'com.apple.springboard'", result.stdout)
 
     def test_direct_import_index_and_missing_dependencies(self):
         cache = struct.pack("<16s4I", b"dyld_v1   arm64", 32, 1, 64, 1)

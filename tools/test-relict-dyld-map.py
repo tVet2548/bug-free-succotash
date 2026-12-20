@@ -100,6 +100,22 @@ def main():
             raise AssertionError(result.stdout)
         if "LC_MAIN entry=0x100001000" not in result.stdout:
             raise AssertionError(result.stdout)
+        for mode, path in (
+            ("--map-springboard", "/System/Library/CoreServices/SpringBoard.app/SpringBoard"),
+            ("--map-backboardd", "/usr/libexec/backboardd"),
+        ):
+            executable = root / path[1:]
+            executable.parent.mkdir(parents=True, exist_ok=True)
+            executable.write_bytes(launchd.read_bytes())
+            result = subprocess.run([probe, root, mode], check=True, capture_output=True,
+                                    text=True, timeout=10)
+            if f"argv[0]={path} apple[0]=executable_path={path}" not in result.stdout:
+                raise AssertionError(result.stdout)
+            rejected = subprocess.run([probe, root, mode, "--console", "metadata"],
+                                      capture_output=True, timeout=10)
+            if rejected.returncode != 2:
+                raise AssertionError(rejected)
+        print("PASS: SpringBoard and backboardd map-only identities and mode isolation")
         thread = struct.pack("<4I33Q2I", 5, 288, 6, 68, *([0] * 32), base + 0x2000, 0, 0)
         launchd.write_bytes(macho(2, base, 5, thread))
         result = subprocess.run([probe, root, "--map-launchd"], check=True,
@@ -111,7 +127,7 @@ def main():
             launchd.write_bytes(macho(2, base, 5, *commands))
             result = subprocess.run([probe, root, "--map-launchd"], capture_output=True,
                                     text=True, timeout=10)
-            if result.returncode != 1 or "launchd entry" not in result.stderr:
+            if result.returncode != 1 or "system executable entry" not in result.stderr:
                 raise AssertionError(result)
         print("PASS: launchd entry forms, missing, header, alignment, range, overflow, duplicate")
         launchd.write_bytes(dylinker.read_bytes())

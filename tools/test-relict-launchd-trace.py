@@ -1,10 +1,10 @@
 """Check one isolated ARM64 Linux launchd diagnostic, including init's wait status."""
 import re
-import sys
+import argparse
 from pathlib import Path
 
 
-def check(text):
+def check(text, jobs=False):
     if any(marker in text for marker in ("FAIL:", "Next unhandled", "Fault address:",
                                          "Launchd boundary:", "Entered shared cache")):
         raise ValueError("unexpected stop or execution")
@@ -38,15 +38,33 @@ def check(text):
         if sum(line.startswith(prefix) for line in lines) != 1:
             raise ValueError("expected one diagnostic session")
 
+    if jobs:
+        for path, entry in (("/usr/libexec/backboardd", "0x1000073bc"),
+                            ("/System/Library/CoreServices/SpringBoard.app/SpringBoard", "0x100015d48")):
+            expect(re.escape(f"{Path(path).name} LC_MAIN entry={entry} (map only)"))
+            expect(re.escape(f"Map only: argv[0]={path} apple[0]=executable_path={path}"))
+            expect(re.escape("QEMU init: /. probe wait status=0"))
+        if sum(line.startswith("QEMU init: /. probe wait status=") for line in lines) != 2:
+            raise ValueError("expected two isolated map probes")
+
 
 if __name__ == "__main__":
-    log = Path(sys.argv[1]).read_text()
-    check(log)
-    for before, after in (("ENOENT", "success"), ("0x18002ca8c", "0x18002ca90"),
-                          ("status: 0x9", "status: 0xb"), ("probe wait status=0", "probe wait status=0x100")):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("log", type=Path)
+    parser.add_argument("--jobs", action="store_true",
+                        help="require subsequent backboardd and SpringBoard mappings under /.")
+    args = parser.parse_args()
+    log = args.log.read_text()
+    check(log, args.jobs)
+    changes = [("ENOENT", "success"), ("0x18002ca8c", "0x18002ca90"),
+               ("status: 0x9", "status: 0xb"), ("probe wait status=0", "probe wait status=0x100")]
+    if args.jobs:
+        changes.extend([("0x1000073bc", "0x1000073bd"), ("0x100015d48", "0x100015d44"),
+                        ("QEMU init: /. probe wait status=0", "QEMU init: /. probe wait status=0xb")])
+    for before, after in changes:
         try:
-            check(log.replace(before, after))
+            check(log.replace(before, after), args.jobs)
         except ValueError:
             continue
         raise SystemExit(f"accepted corruption: {before}")
-    print("PASS: launchd mapped, dyld reached libSystem boundary; rejected four altered logs")
+    print(f"PASS: launchd mapped, dyld reached libSystem boundary; rejected {len(changes)} altered logs")

@@ -59,6 +59,10 @@ jobs:
           python3 tools/test-verify-macho-signature.py
           python3 tools/test-relict-cache-integrity.py
           /tmp/relict-map-launchd --check-filter
+      - name: Check frame bounds and surface lifecycle
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -Icore-vm/include core-vm/tests/frame_mailbox_test.cpp -o /tmp/relict-frame-test
+          /tmp/relict-frame-test
       - name: Run guest and crash isolation tests on ARM64 Linux
         run: |
           cargo build --locked --manifest-path relict-shim/Cargo.toml --features fixture --release

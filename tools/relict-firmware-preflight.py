@@ -16,12 +16,106 @@ BUILD = "15G77"
 PRODUCT = "iPhone9,1"
 BOARD = "d10ap"
 SYSTEM_VERSION = "System/Library/CoreServices/SystemVersion.plist"
+SPRINGBOARD = "System/Library/CoreServices/SpringBoard.app/SpringBoard"
+BACKBOARDD = "usr/libexec/backboardd"
 MACH_IMAGES = {
     "usr/lib/dyld": 7,  # MH_DYLINKER
     "sbin/launchd": 2,  # MH_EXECUTE
-    "System/Library/CoreServices/SpringBoard.app/SpringBoard": 2,
+    SPRINGBOARD: 2,
 }
 CACHE = "System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64"
+
+
+# Fixed 15G77 launch contracts, including Mach service check-in and reset options.
+# Compare parsed values so binary/XML encoding and dictionary order are immaterial.
+SPRINGBOARD_INFO = {
+    "CFBundleIdentifier": "com.apple.springboard",
+    "CFBundleExecutable": "SpringBoard",
+    "CFBundlePackageType": "APPL",
+}
+JOBS = {
+    "com.apple.SpringBoard": {
+        "CFBundleIdentifier": "com.apple.springboard",
+        "EmbeddedHomeScreen": True,
+        "EnablePressuredExit": False,
+        "EnableTransactions": False,
+        "HighPriorityIO": True,
+        "KeepAlive": True,
+        "Label": "com.apple.SpringBoard",
+        "MachServices": {
+            "PurpleSystemAppPort": {"ResetAtClose": True},
+            "com.apple.SBUserNotification": True,
+            "com.apple.UIKit.KeyboardManagement.hosted": True,
+            "com.apple.UIKit.statusbarserver": True,
+            "com.apple.aps.alertprovider.xpc": True,
+            "com.apple.bulletinboard.dataproviderconnection": True,
+            "com.apple.bulletinboard.observerconnection": True,
+            "com.apple.bulletinboard.serverconduitconnection": True,
+            "com.apple.bulletinboard.settingsconnection": True,
+            "com.apple.bulletinboard.systemstateconnection": True,
+            "com.apple.bulletinboard.utilitiesconnection": True,
+            "com.apple.frontboard.systemappservices": True,
+            "com.apple.frontboard.workspace": True,
+            "com.apple.notificationcenter.widgetcontrollerconnection": True,
+            "com.apple.pegasus": True,
+            "com.apple.softwareupdateservicesui.tool": True,
+            "com.apple.springboard": {"ResetAtClose": True},
+            "com.apple.springboard.BBDataProvider": True,
+            "com.apple.springboard.UIKit.migserver": {"ResetAtClose": True},
+            "com.apple.springboard.alerts": {"ResetAtClose": True},
+            "com.apple.springboard.backgroundappservices": {"ResetAtClose": True, "HideUntilCheckIn": True},
+            "com.apple.springboard.blockableservices": {"ResetAtClose": True},
+            "com.apple.springboard.carditemscontroller": True,
+            "com.apple.springboard.icongeneration": True,
+            "com.apple.springboard.processinvalidation": {"HideUntilCheckIn": True},
+            "com.apple.springboard.remotenotifications": {"ResetAtClose": True},
+            "com.apple.springboard.services": {"ResetAtClose": True, "HideUntilCheckIn": True},
+            "com.apple.springboard.statusbarservices": {"ResetAtClose": True},
+            "com.apple.springboard.watchdogserver": True,
+            "com.apple.usernotification.notificationregistrar": True,
+            "com.apple.usernotification.notificationscheduler": True,
+            "com.apple.usernotifications.aps": True,
+            "com.apple.usernotifications.aps.dev": True,
+            "com.apple.usernotifications.usernotificationservice": True,
+        },
+        "POSIXSpawnType": "App",
+        "ProgramArguments": ["/" + SPRINGBOARD],
+        "RunAtLoad": True,
+        "ThrottleInterval": 5,
+        "UserName": "mobile",
+    },
+    "com.apple.backboardd": {
+        "HighPriorityIO": True,
+        "KeepAlive": True,
+        "Label": "com.apple.backboardd",
+        "MachServices": {
+            "PurpleSystemEventPort": {"ResetAtClose": True},
+            "PurpleWorkspacePort": {"ResetAtClose": True},
+            "com.apple.AttentionAwareness": True,
+            "com.apple.CARenderServer": {"ResetAtClose": True},
+            "com.apple.accessibility.AXBackBoardServer": True,
+            "com.apple.accessibility.gax.backboard": True,
+            "com.apple.backboard.TouchDeliveryPolicyServer": True,
+            "com.apple.backboard.altsysapp": True,
+            "com.apple.backboard.animation-fence-arbiter": {"ResetAtClose": True},
+            "com.apple.backboard.checkin": True,
+            "com.apple.backboard.display.services": {"ResetAtClose": True},
+            "com.apple.backboard.hid.focus": True,
+            "com.apple.backboard.hid.services": {"ResetAtClose": True},
+            "com.apple.backboard.system-app-server": True,
+            "com.apple.backboard.watchdog": True,
+            "com.apple.backlightd": True,
+            "com.apple.iohideventsystem": {"ResetAtClose": True},
+            "com.apple.iphone.axserver-systemwide": True,
+            "com.apple.libEDR.Notification": True,
+            "com.apple.uikit.GestureServer": True,
+        },
+        "POSIXSpawnType": "Interactive",
+        "ProgramArguments": ["/" + BACKBOARDD],
+        "RunAtLoad": True,
+        "UserName": "mobile",
+    },
+}
 
 
 def require(condition, message):
@@ -35,6 +129,32 @@ def rooted_file(root, name):
     meta = path.stat()
     require(stat.S_ISREG(meta.st_mode), "not a regular file")
     return path
+
+
+def check_fields(actual, expected, prefix="", *, exact=True):
+    require(isinstance(actual, dict), f"expected dictionary at {prefix or 'plist root'}")
+    for key, value in expected.items():
+        field = prefix + key
+        if isinstance(value, dict):
+            check_fields(actual.get(key), value, field + ".")
+        else:
+            # plist boolean flags cannot be replaced by integers such as 1.
+            require(type(actual.get(key)) is type(value) and actual[key] == value,
+                    f"{field}: expected {value!r}")
+    if exact:
+        for key in actual:
+            require(key in expected, f"unexpected field {prefix}{key!r}")
+
+
+def job_metadata(path, expected):
+    require(path.stat().st_size <= 1024 * 1024, "oversized job or bundle plist")
+    info = plistlib.loads(path.read_bytes())
+    if "Label" not in expected:
+        check_fields(info, expected, exact=False)
+        return "com.apple.springboard (APPL), executable SpringBoard"
+    check_fields(info, expected)
+    return (f"{info['ProgramArguments'][0]} as mobile; RunAtLoad, KeepAlive; "
+            f"{len(info['MachServices'])} MachServices declared")
 
 
 def system_version(path):
@@ -199,6 +319,8 @@ def main():
                         help="check direct executable imports against the 15G77 cache path index")
     parser.add_argument("--recursive", action="store_true",
                         help="also follow cached dylib dependencies by exact path (implies --imports)")
+    parser.add_argument("--jobs", action="store_true",
+                        help="check 15G77 SpringBoard and backboardd launch jobs and binaries")
     args = parser.parse_args()
     try:
         root = args.system_root.resolve(strict=True)
@@ -209,6 +331,14 @@ def main():
     names = {} if args.imports or args.recursive else None
     regions = []
     checks = [(SYSTEM_VERSION, system_version), (CACHE, lambda path: cache_header(path, names, regions))]
+    images_to_check = MACH_IMAGES.copy()
+    if args.jobs:
+        images_to_check[BACKBOARDD] = 2
+        checks.append((Path(SPRINGBOARD).with_name("Info.plist"),
+                       lambda path: job_metadata(path, SPRINGBOARD_INFO)))
+        for label, expected in JOBS.items():
+            checks.append((f"System/Library/LaunchDaemons/{label}.plist",
+                           lambda path, job=expected: job_metadata(path, job)))
     failed = 0
     for name, check in checks:
         try:
@@ -218,7 +348,7 @@ def main():
             print(f"FAIL {name}: {error}")
             if name == CACHE:
                 names = None
-    for name, kind in MACH_IMAGES.items():
+    for name, kind in images_to_check.items():
         imports = [] if names is not None and kind == 2 else None
         try:
             print(f"OK {name}: {image_header(rooted_file(root, name), kind, imports)}")
