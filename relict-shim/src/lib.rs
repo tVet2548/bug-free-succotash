@@ -112,7 +112,17 @@ impl PortNamespace {
     }
 }
 
+// XNU 4570 bsd/sys/stat.h: ARM64 __DARWIN_STRUCT_STAT64, little endian.
+const STAT64_SIZE: usize = 144;
+const CACHE_PATHS: [&str; 4] = [
+    "/System/Library/Caches/com.apple.dyld/enable-dylibs-to-override-cache",
+    "/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64.development",
+    "/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64",
+    "/System/Library/Caches/com.apple.dyld/no-dyld2-accelerator-tables",
+];
+
 pub struct Kernel {
+    cache_stats: BTreeMap<PathBuf, Option<[u8; STAT64_SIZE]>>,
     files: BTreeMap<PathBuf, Vec<u8>>,
     fds: BTreeMap<u64, Descriptor>,
     memory: BTreeMap<u64, Vec<u8>>,
@@ -143,6 +153,7 @@ impl Default for Kernel {
             );
         }
         Self {
+            cache_stats: BTreeMap::new(),
             files,
             fds,
             memory: BTreeMap::from([(GUEST_BASE, vec![0; PAGE_SIZE])]),
@@ -184,6 +195,7 @@ const HANDLERS: &[(i32, Handler)] = &[
     (197, |k, a| bsd(k.map(a))),
     // XNU 4570 bsd/kern/kern_prot.c: issetugid reads the process P_SUGID bit.
     (327, |k, _| Outcome::BsdOk(u64::from(k.sugid))),
+    (338, |k, a| bsd(k.stat64(a))),
 ];
 
 fn bsd(result: Result<u64, u32>) -> Outcome {
@@ -218,6 +230,35 @@ impl Dispatcher for Kernel {
 }
 
 impl Kernel {
+    /// Start with a read-only cache inventory. Each record is one presence
+    /// byte followed by a Darwin stat64 (zero-filled for confirmed absence).
+    /// Order: override marker, development cache, regular cache, accelerator opt-out.
+    pub fn with_cache_metadata(records: &[u8]) -> Result<Self, u32> {
+        let stride = 1 + STAT64_SIZE;
+        if records.len() != CACHE_PATHS.len() * stride {
+            return Err(EINVAL);
+        }
+        let mut kernel = Self::default();
+        for (name, record) in CACHE_PATHS.iter().zip(records.chunks_exact(stride)) {
+            let path = normalize_guest_path(name).map_err(|_| EINVAL)?;
+            let data = match record[0] {
+                0 if record[1..].iter().all(|byte| *byte == 0) => None,
+                1 => Some(record[1..].try_into().map_err(|_| EINVAL)?),
+                _ => return Err(EINVAL),
+            };
+            kernel.cache_stats.insert(path, data);
+        }
+        Ok(kernel)
+    }
+
+    fn stat64(&mut self, [address, output, ..]: [u64; 8]) -> Result<u64, u32> {
+        let path = self.path(address)?;
+        // An incomplete inventory is not evidence that an arbitrary file is absent.
+        let record = self.cache_stats.get(&path).ok_or(DARWIN_ENOSYS)?.ok_or(ENOENT)?;
+        self.put_guest_bytes(output, &record)?;
+        Ok(0)
+    }
+
     /// Record a set-ID launch, inherited taint, or a successful guest
     /// credential change. Restoring the original IDs does not clear P_SUGID.
     /// Denied operations must not trigger this host-side notification.
@@ -297,6 +338,12 @@ impl Kernel {
             return Err(EINVAL);
         }
         let path = self.path(address)?;
+        if let Some(record) = self.cache_stats.get(&path) {
+            if access != 0 || flags & (CREAT | TRUNC) != 0 {
+                return Err(30); // EROFS: guest writes must not shadow the inventory.
+            }
+            return Err(if record.is_some() { DARWIN_ENOSYS } else { ENOENT });
+        }
         if !self.files.contains_key(&path) && flags & CREAT == 0 {
             return Err(ENOENT);
         }

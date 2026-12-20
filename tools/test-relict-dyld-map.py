@@ -67,6 +67,24 @@ def main():
         executable.chmod(0o600)
         print("PASS: credential trace rejects set-ID images")
 
+        # A bad chain must stop before any guest instruction or metadata lookup.
+        raw = bytearray(3 * PAGE)
+        struct.pack_into("<16s4I", raw, 0, b"dyld_v1   arm64", 248, 3, 0, 0)
+        for i, prot in enumerate((5, 3, 1)):
+            struct.pack_into("<3Q2I", raw, 248 + 32 * i, 0x180000000 + i * PAGE,
+                             PAGE, i * PAGE, prot, prot)
+        struct.pack_into("<QQ", raw, 56, PAGE * 2, 48)
+        struct.pack_into("<6I2Q4H", raw, PAGE * 2, 2, 4096, 40, 4, 48, 0,
+                         0xffff0000000000, 0, 0, 0x4000, 0x4000, 0x4000)
+        for delta, reason in ((4, "overlapping cache chain"), (4096, "cache chain outside page")):
+            struct.pack_into("<Q", raw, PAGE, delta << 38)
+            cache_path.write_bytes(raw)
+            result = subprocess.run([probe, root, executable, "--cache-data", root / "unused"],
+                                    capture_output=True, text=True, timeout=10)
+            if result.returncode != 1 or reason not in result.stderr or cache_path.read_bytes() != raw:
+                raise AssertionError(result)
+        print("PASS: invalid v2 chains rejected without modifying the cache")
+
         launchd = root / "sbin/launchd"
         launchd.parent.mkdir(exist_ok=True)
         cache_path.write_bytes(cache(5))

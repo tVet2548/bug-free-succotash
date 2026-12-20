@@ -324,3 +324,47 @@ fn issetugid_tracks_successful_changes_per_process() {
     assert_eq!(call(&mut k, 327, &[]), BsdOk(1));
     assert_eq!(call(&mut Kernel::default(), 327, &[]), BsdOk(0));
 }
+
+#[test]
+fn stat64_preserves_absent_unknown_and_present_cache_states() {
+    let mut records = [0_u8; 580];
+    records[290] = 1;
+    records[291 + 96..291 + 104].copy_from_slice(&0x1_0000_0001_i64.to_le_bytes());
+    let mut k = Kernel::with_cache_metadata(&records).unwrap();
+    let output = GUEST_BASE + PAGE_SIZE as u64 - 144;
+    let args = [GUEST_BASE, output];
+    k.put_guest_bytes(output, &[0xaa; 144]).unwrap();
+    for (path, error) in [
+        ("enable-dylibs-to-override-cache", 2),
+        ("dyld_shared_cache_arm64.development", 2),
+        ("no-dyld2-accelerator-tables", 2),
+        ("unknown", 78),
+    ] {
+        let path = format!("/System/Library/Caches/com.apple.dyld/{path}\0");
+        k.put_guest_bytes(GUEST_BASE, path.as_bytes()).unwrap();
+        assert_eq!(call(&mut k, 338, &args), BsdError(error));
+    }
+    let regular = b"/System/Library/./Caches/com.apple.dyld/dyld_shared_cache_arm64\0";
+    k.put_guest_bytes(GUEST_BASE, regular).unwrap();
+    assert_eq!(call(&mut k, 5, &[GUEST_BASE, 0x202]), BsdError(30));
+    assert_eq!(call(&mut k, 338, &[0, output]), BsdError(14));
+    assert_eq!(call(&mut k, 338, &[GUEST_BASE, output + 1]), BsdError(14));
+    assert_eq!(k.guest_bytes(output, 144).unwrap(), &[0xaa; 144]);
+    assert_eq!(call(&mut k, 338, &args), BsdOk(0));
+    assert_eq!(k.guest_bytes(output, 144).unwrap(), &records[291..435]);
+
+    let mut other = Kernel::default();
+    other.put_guest_bytes(GUEST_BASE, regular).unwrap();
+    assert_eq!(call(&mut other, 338, &args), BsdError(78));
+}
+
+#[test]
+fn invalid_cache_inventory_is_rejected() {
+    let mut records = [0_u8; 580];
+    assert!(Kernel::with_cache_metadata(&records[..435]).is_err());
+    records[145] = 2;
+    assert!(Kernel::with_cache_metadata(&records).is_err());
+    records[145] = 0;
+    records[146] = 1;
+    assert!(Kernel::with_cache_metadata(&records).is_err());
+}

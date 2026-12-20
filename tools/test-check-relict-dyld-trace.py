@@ -101,17 +101,72 @@ class TraceTests(unittest.TestCase):
         self.check(trace.replace("pc=0x12ea30", "pc=0x12ea34"), 1, "inconsistent dyld PC",
                    "--credentials")
 
-    def test_region_requires_correct_readback_and_next_stop(self):
+    def region_lines(self):
         lines = self.credential_lines()
         eighth = lines[-4].replace("Seventh", "Eighth").replace("294", "338").replace("ea30", "ee44")
         lines[-3:-3] = [
             "shared_region_check_np: base=0x180000000 readback OK x0=0 x1=0 carry=0",
             lines[10], eighth,
         ]
+        return lines
+
+    def test_region_requires_correct_readback_and_next_stop(self):
+        lines = self.region_lines()
+        eighth = lines[-4]
         trace = "\n".join(lines)
         self.check(trace, 0, "reached syscall 338", "--region")
         self.check(trace.replace("0x180000000", "0x180004000"), 1, "expected region reply", "--region")
         self.check(trace.replace(eighth, ""), 1, "expected syscall 338", "--region")
+
+    def cache_lines(self):
+        lines = self.region_lines()
+        eighth = lines[-4]
+        directory = "stat64: /System/Library/Caches/com.apple.dyld/"
+        lines[-3:-3] = [
+            directory + "enable-dylibs-to-override-cache x0=2 carry=1 bytes=0",
+            lines[10], eighth.replace("Eighth", "Ninth"),
+            directory + "dyld_shared_cache_arm64.development x0=2 carry=1 bytes=0",
+            lines[10], eighth.replace("Eighth", "Tenth"),
+            directory + "dyld_shared_cache_arm64 x0=0 carry=0 bytes=144",
+            lines[10], eighth.replace("Eighth", "Eleventh"),
+            directory + "no-dyld2-accelerator-tables x0=2 carry=1 bytes=0",
+            lines[10],
+        ]
+        return lines
+
+    def test_cache_data_reaches_stderr(self):
+        lines = self.cache_lines()
+        lines.insert(0, "Cache data: v2 pages=32104 links=10382456 (private, non-executable)")
+        lines.insert(-3, "Twelfth trap: x16=339 (339) x8=0 dyld+0x2ec70 pc=0x12ec70 "
+                     "x0=0x2 x1=0x8000 x2=0x0 x3=0x0 x4=0x0 x5=0x0 x6=0x0 x7=0x0")
+        trace = "mode=8\n" + "\n".join(lines)
+        self.check(trace, 0, "reached fstat64", "--cache-data")
+        for before, after, expected in (
+            ("links=10382456", "links=0", "expected cache rebasing"),
+            ("x0=0x2 x1=0x8000", "x0=0x1 x1=0x8000", "unexpected fstat64"),
+            ("x1=0x8000", "x1=0x0", "unexpected fstat64"),
+            ("x16=339", "x16=338", "expected Twelfth"),
+        ):
+            self.check(trace.replace(before, after), 1, expected, "--cache-data")
+
+    def test_four_cache_stats_and_specific_fault(self):
+        lines = self.cache_lines()
+        lines[-3:-3] = [
+            "Twelfth trap: stopped with signal 11 (code 2) at pc=0x10d6cc",
+            "Fault address: 0x1b3520db0", "dyld+0xd6cc instruction=a900241f",
+        ]
+        trace = "\n".join(lines)
+        self.check(trace, 0, "stopped at SIGSEGV", "--cache-stat")
+        for before, after, expected in (
+            ("bytes=144", "bytes=143", "expected stat64"),
+            (".development", "_development", "expected stat64"),
+            ("x0=2 carry=1", "x0=2 carry=0", "expected stat64"),
+            ("signal 11", "signal 5", "expected Twelfth"),
+            ("0x10d6cc", "0x10d6cd", "expected Twelfth"),
+            ("0x1b3520db0", "0x0", "expected fault address"),
+            ("a900241f", "00000000", "expected fault instruction"),
+        ):
+            self.check(trace.replace(before, after), 1, expected, "--cache-stat")
 
     def test_rejects_truncated_or_reordered_events(self):
         self.check(TRACE[:TRACE.index("csops operands")], 1, "expected csops status operands")

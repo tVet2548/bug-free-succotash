@@ -77,7 +77,42 @@ Run the Linux ARM64 probe with the same unsigned main fixture and either option 
 - `--credentials` (mode 5) rejects set-ID files. The guest starts fresh and no credential-changing calls preceded this stop, so issetugid returns 0. [XNU](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/bsd/kern/kern_prot.c#L673-L686) reads process history. The separate Rust dispatcher tracks this with a sticky flag; hosts must mark successful transitions and inherited taint.
 - `--region` (mode 6) continues through [shared_region_check_np](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/bsd/vm/vm_unix.c#L1463-L1515). The diagnostic writes the first mapped address to a bounded guest stack slot and reads it back. On 15G77 it was 0x180000000. Mappings remain inactive for execution. The next observed call was stat64 (338) at dyld+0x2ee44. Its path argument pointed to dyld+0x366a5, the cache override marker in [Apple's cache path selection](https://github.com/apple-oss-distributions/dyld/blob/ca18cbd50ff50b10eb6e87bb74885ffddcfdb80c/dyld3/SharedCacheRuntime.cpp#L167-L176).
 
-The original APFS volume had the regular cache and neither the marker nor the development cache. A staged subset is insufficient to infer absence. Next implement guest stat64 against the System VFS with bounded path access and Darwin metadata layout. These traces do not establish cache fixups, signature authentication, or launchd entry.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:2f5a9e219d8593ff30e30cb19f6400cde98e46c901f609a4216741b3f4f55a44 -->
+
+The original APFS volume had the regular cache and neither the marker nor the development cache. A staged subset is insufficient to infer absence.
+
+## Real cache metadata and linked fixture
+
+Prepare a new inventory from volume 0 of the original System image. The second argument is the APFS **byte offset** in that image, not a sector count. The tool requires libfsapfs.so.1 and libbfio. The four ordered records contain a presence byte and a [Darwin stat64](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/bsd/sys/stat.h#L309-L339). Guest device 1 is virtual. BSD flags and inode generation are unavailable and zero. This inventory carries no trust or execution authority.
+
+```sh
+python3 tools/relict-cache-metadata.py "$image" "$offset" "$scratch/cache.bin"
+python3 tools/test-relict-cache-metadata.py "$scratch/cache.bin" "$root/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64"
+bash tools/build-relict-dyld-fixture.sh "$scratch/linked.macho"
+"$scratch/relict-dyld-probe" "$root" "$scratch/linked.macho" --console "$scratch/cache.bin"
+```
+
+Run the last command under Linux ARM64. Set CLANG and LD64_LLD to select LLVM binaries. The linked fixture has a real __LINKEDIT segment and keeps the deliberate break at its entry. The earlier one-segment fixture is still useful for regression: `--cache-stat METADATA` reproduces its read-only data fault; `--cache-data METADATA` handles the private data writes and reaches fstat64. Use the matching checker switches for those two old fixture traces.
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:d46298b4218aaef0a3c80e5443d97e394a428511e6550bb1df668043a60edb51 -->
+
+The diagnostic allows writes only on the declared private RW mapping. At zero slide it still must strip chain deltas from v2 pointers, as in [dyld 551](https://github.com/apple-oss-distributions/dyld/blob/ca18cbd50ff50b10eb6e87bb74885ffddcfdb80c/dyld3/SharedCacheRuntime.cpp#L111-L133). This profile accepts single chains with 4 KiB pages, no extras and zero value-add. No cache mapping is executable. `--console` adds bounded stderr capture, console fstat64 and [ARM64 mach_absolute_time](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/osfmk/arm64/sleh.c#L1195-L1224) at 24 MHz. The real firmware dyld runs with the test main; launchd stays map-only.
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:2dc3ece8d3f88027fbc234cf3f944edfd5962c5c8ea65ab16d8b275269ebc544 -->
+
+In console mode the supervisor uses ARM64 hardware breakpoints to let the recognized 32-bit and 64-bit exclusive load/store sequences finish without single-step stops clearing the reservation. The test process has guest PID 2. Both Mach-O images are anonymous copies; only the shared cache is file-backed. For the observed self-query at the dyld header above the cache, [XNU's forward search](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/osfmk/vm/bsd_vm.c#L1127) finds no guest vnode, so [PROC_PIDREGIONPATHINFO2 returns EINVAL](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/bsd/kern/proc_info.c#L1015-L1049). A file-backed dyld would require a real region and vnode record instead. The [thread_self_trap](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/osfmk/kern/ipc_tt.c#L811-L835) reply names the single guest thread and tracks its send references separately from the task and reply ports. This probe does not implement general Mach IPC.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
+<!-- /coderabbit-ai-generated:v1 -->
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
