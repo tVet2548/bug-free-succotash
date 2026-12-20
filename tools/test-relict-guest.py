@@ -4,20 +4,28 @@ import subprocess
 import sys
 
 program = sys.argv[1]
-ok = subprocess.run([program], capture_output=True, text=True, timeout=8)
-assert ok.returncode == 0, (ok.returncode, ok.stderr)
-assert ok.stdout.splitlines() == [
+expected_output = [
     "Hello from the Relict ARM64 guest!",
     "PASS: ENOSYS continued; EFAULT; write and exit",
-], ok.stdout
+]
+
+
+def check_start(label):
+    result = subprocess.run([program], capture_output=True, text=True, timeout=8)
+    assert result.returncode == 0, (label, result.returncode, result.stderr)
+    assert result.stdout.splitlines() == expected_output, (label, result.stdout)
+
+
+check_start("initial Start")
 crash = subprocess.run([program, "--crash-test"], capture_output=True, text=True, timeout=8)
 assert crash.returncode == -signal.SIGSEGV, (crash.returncode, crash.stderr)
 assert crash.stderr.strip() == "Child entering intentional fault", crash.stderr
+check_start("Start immediately after SIGSEGV")
 # Android's crash handler masks SIGSYS and calls getpid outside the guest.
 handler = subprocess.run(
     [program, "--test-crash-handler-getpid"], capture_output=True, text=True, timeout=8
 )
 assert handler.returncode == 77, (handler.returncode, handler.stderr)
 assert handler.stderr.strip() == "Child entering intentional fault", handler.stderr
-assert subprocess.run([program], capture_output=True, timeout=8).returncode == 0
-print("ARM64: guest, SIGSEGV isolation and masked-SIGSYS crash handler passed")
+check_start("Start after masked-SIGSYS crash handler")
+print("ARM64: Start, SIGSEGV isolation, immediate Start and masked-SIGSYS regression passed")
