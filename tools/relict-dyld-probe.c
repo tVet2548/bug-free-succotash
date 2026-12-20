@@ -305,6 +305,7 @@ static struct image map_cache(const char *path, size_t *size, bool private_data)
         if (private_data) {
             static const int expected[] = {PROT_READ | PROT_EXEC, PROT_READ | PROT_WRITE, PROT_READ};
             if (im.count != 3 || s.prot != expected[i]) fail("unexpected cache layout");
+            if (i == 0) prot |= PROT_EXEC;
             if (i == 1) prot |= PROT_WRITE;
         }
         if (mmap((void *)(uintptr_t)s.va, s.size, prot,
