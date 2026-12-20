@@ -43,9 +43,30 @@ The map-only check validated launchd's LC_MAIN entry at 0x10000e824 inside file-
 3. **Services.** Move verified operations from the Linux diagnostic harness into relict-shim behind its transport boundary. Model per-task rights, bounded Mach message queues, send-once replies, dead names, timeouts and cancellation. Start with a two-task request/reply and teardown test. Decode only observed 15G77 MIG requests. Compare [IPC](https://github.com/tiann/iDroid/blob/60710777dd401b5d7846961d7ba6aebc6b7b0851/kernel/ipc.cpp) and [event queues](https://github.com/tiann/iDroid/blob/60710777dd401b5d7846961d7ba6aebc6b7b0851/kernel/kevent.cpp). Then implement service registration, vnode/descriptor readiness and child lifecycle. Require a real launchd job starting, registering and restarting after a fault; never substitute a placeholder daemon.
 4. **Android integration.** Supervise an isolated ARM64 child from the APK, using read-only System and separate writable Data via the sandbox VFS. Require trap coverage for every guest executable range, bounded copies, filter installation before entry, and clean restart after child death. Keep diagnostics separate from normal Start until the same launchd trace passes under app policy.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:e5a336242df06daa71292a62fad461f7b1cc1053855218986b0de8fd9ef34ed8 -->
+
+## Synthetic process contracts
+
+Relict implements these operations in its Rust shim for the process fixture. [iDroid's descriptor operations](https://github.com/tiann/iDroid/blob/60710777dd401b5d7846961d7ba6aebc6b7b0851/kernel/bsd.cpp#L2989-L3002) and [thread port lifecycle](https://github.com/tiann/iDroid/blob/60710777dd401b5d7846961d7ba6aebc6b7b0851/kernel/mach.cpp#L130-L145) provide a reference. XNU 4570's [descriptor table](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/bsd/kern/kern_descrip.c#L538-L563) and [Mach trap](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/osfmk/ipc/mach_kernelrpc.c#L190-L203) define the guest behavior.
+
+- `dup` points a new slot at the same open file description. The aliases share offset and access mode. Separate opens have independent offsets, and a close releases only that slot. `open` and `dup` can reuse slots 0–2 after close; the fixture still collects the original stdout and stderr streams even after slot reassignment. Guest descriptors never refer to host descriptors.
+- The single fixture thread has a stable numeric ID, distinct from its Mach thread port. Repeated `thread_self_trap` calls retain the same send right. The final deallocation retires its name. The fixture accepts deallocation only in its own namespace; its task identity remains reserved and its reply ports are receive only. There is no general message delivery or real process startup in this test.
+
+Next IPC milestone: an authored request and reply between two fixture tasks, with explicit ownership, a bounded queue, and teardown that drops pending deliveries. The real firmware trace still stops at the cache execution boundary.
+
 ## Parallel device work after host contracts
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 - **Display and touch:** connect an observed IOSurface producer to a bounded queue of owned buffers. Validate dimensions, stride, format and fences before the existing GLES presenter. Test padded BGRA, surface loss, rotation, stale frames and touch coordinates. Measure frame times and memory on HTC before tuning Metal translation. [Reference graphics boundary](https://github.com/tiann/iDroid/blob/60710777dd401b5d7846961d7ba6aebc6b7b0851/gpu/README.md).
 - **Networking:** add guest socket descriptors, Darwin error mapping and readiness. Exercise loopback TCP/UDP, cancellation, DNS and HTTPS over Android's active network. Test loss, reconnect and VPN changes; Wi-Fi association and interface reporting require separate checks. The archived NIC is not a socket provider. [Reference tests](https://github.com/tiann/iDroid/blob/60710777dd401b5d7846961d7ba6aebc6b7b0851/tests/guest/network.c).
-- **Audio:** identify real guest PCM format and timing, negotiate with AudioTrackOutput, bound queued frames, handle partial writes and release on child exit. Verify stereo order, underruns and restart before claiming guest playback.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:cd24a0d872c218ae448f4a923affbc2d7114d3c9b018c2ca99891dd312ad5ca3 -->
+
+- **Audio:** Relict has a PCM16 sink and no guest producer. [iDroid's audio relay](https://github.com/tiann/iDroid/blob/60710777dd401b5d7846961d7ba6aebc6b7b0851/kernel/hostlink.cpp#L1228-L1254) negotiates format first and bounds its backlog. For Relict, first test an app-owned PCM16 producer against the Android sink boundary: preserve frame order across partial writes, cap queued frames, and drop old frames on session restart. Identify 15G77 guest PCM format and timing before connecting a real guest producer.
+
+<!-- /coderabbit-ai-generated:v1 -->
 - **Release gate:** log each daemon dependency until real SpringBoard displays and responds to touch. Repeat cold start and child recovery, verify DNS/HTTPS and audible guest playback on hardware, and retain APK alignment checks. Keep host, ARM64 Linux and phone results separate.

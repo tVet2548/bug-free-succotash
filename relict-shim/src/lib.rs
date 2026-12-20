@@ -6,6 +6,9 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::PathBuf;
 
+mod descriptors;
+use descriptors::{DescriptorTable, OpenFileDescription};
+
 pub const GUEST_BASE: u64 = 0x10000;
 pub const PAGE_SIZE: usize = 16384;
 const LIMIT: usize = 1024 * 1024;
@@ -37,9 +40,13 @@ pub const DARWIN_ENOSYS: u32 = 78;
 pub const DARWIN_EPERM: u32 = 1;
 pub const ARM64_CARRY: u64 = 1 << 29;
 const KERN_INVALID_ARGUMENT: u32 = 4;
+const KERN_INVALID_NAME: u32 = 15;
+const KERN_INVALID_RIGHT: u32 = 17;
+const MACH_SEND_INVALID_DEST: u32 = 0x10000003;
 const MACH_PORT_NULL: u32 = 0;
 const MACH_PORT_DEAD: u32 = u32::MAX;
 const TASK_SELF_NAME: u32 = 1;
+const FIXTURE_THREAD_ID: u64 = 1;
 
 // Known privileged BSD operations in the scoped XNU table. Fall-through for
 // any other unimplemented selector is fail-closed as well.
@@ -84,22 +91,24 @@ pub trait Dispatcher {
     fn dispatch(&mut self, call: Call) -> Outcome;
 }
 
-struct Descriptor {
-    path: PathBuf,
-    cursor: usize,
-    flags: u64,
+struct ThreadSendRight {
+    name: u32,
+    refs: u16,
 }
 
-/// Names belong to one simulated task. There is no deallocation yet, so
-/// issued reply names can be tracked as an interval without allocating memory.
+/// Names belong to one simulated task. Reply names grow up from the bottom
+/// of the free interval, thread names grow down from the top. This identifies
+/// issued reply names without a table and keeps stale thread names retired.
 struct PortNamespace {
-    next_replies: Range<u32>,
+    next_names: Range<u32>,
+    thread_send: Option<ThreadSendRight>,
 }
 
 impl Default for PortNamespace {
     fn default() -> Self {
         Self {
-            next_replies: TASK_SELF_NAME + 1..MACH_PORT_DEAD,
+            next_names: TASK_SELF_NAME + 1..MACH_PORT_DEAD,
+            thread_send: None,
         }
     }
 }
@@ -108,7 +117,46 @@ impl PortNamespace {
     // XNU ipc_tt.c: mach_reply_port allocates in the caller's IPC space and
     // returns MACH_PORT_NULL on failure.
     fn allocate_reply(&mut self) -> u32 {
-        self.next_replies.next().unwrap_or(MACH_PORT_NULL)
+        self.next_names.next().unwrap_or(MACH_PORT_NULL)
+    }
+
+    // XNU ipc_tt.c copies a send right for the current thread into the
+    // current task. Copyout coalesces refs by name (ipc_right_copyout).
+    fn thread_self(&mut self) -> u32 {
+        if let Some(right) = self.thread_send.as_mut() {
+            right.refs = right.refs.saturating_add(1);
+            return right.name;
+        }
+        let Some(name) = self.next_names.next_back() else {
+            return MACH_PORT_NULL;
+        };
+        self.thread_send = Some(ThreadSendRight { name, refs: 1 });
+        name
+    }
+
+    fn deallocate_thread_send(&mut self, target: u32, name: u32) -> u32 {
+        // The XNU trap accepts the current task only; it checks the target
+        // before mach_port_deallocate handles the reserved no-op names.
+        if target != TASK_SELF_NAME {
+            return MACH_SEND_INVALID_DEST;
+        }
+        if matches!(name, MACH_PORT_NULL | MACH_PORT_DEAD) {
+            return 0;
+        }
+        if name == TASK_SELF_NAME || (TASK_SELF_NAME + 1..self.next_names.start).contains(&name) {
+            // Task identity is reserved; reply names are receive-only.
+            return KERN_INVALID_RIGHT;
+        }
+        let Some(right) = self.thread_send.as_mut().filter(|right| right.name == name) else {
+            return KERN_INVALID_NAME;
+        };
+        if right.refs == 1 {
+            self.thread_send = None;
+        } else if right.refs < u16::MAX {
+            // XNU ipc_right_dealloc leaves a pegged refcount at maximum.
+            right.refs -= 1;
+        }
+        0
     }
 }
 
@@ -124,7 +172,7 @@ const CACHE_PATHS: [&str; 4] = [
 pub struct Kernel {
     cache_stats: BTreeMap<PathBuf, Option<[u8; STAT64_SIZE]>>,
     files: BTreeMap<PathBuf, Vec<u8>>,
-    fds: BTreeMap<u64, Descriptor>,
+    fds: DescriptorTable,
     memory: BTreeMap<u64, Vec<u8>>,
     next_address: u64,
     mapped_bytes: usize,
@@ -138,19 +186,17 @@ pub struct Kernel {
 impl Default for Kernel {
     fn default() -> Self {
         let mut files = BTreeMap::new();
-        let mut fds = BTreeMap::new();
+        let mut fds = DescriptorTable::default();
         for fd in 0..=2 {
             // NUL makes this key unreachable through the guest path normalizer.
             let path = stdio_path(fd);
             files.insert(path.clone(), Vec::new());
-            fds.insert(
-                fd,
-                Descriptor {
-                    path,
-                    cursor: 0,
-                    flags: u64::from(fd != 0),
-                },
-            );
+            fds.insert(OpenFileDescription {
+                path,
+                cursor: 0,
+                flags: u64::from(fd != 0),
+            })
+            .expect("initial stdio descriptors fit");
         }
         Self {
             cache_stats: BTreeMap::new(),
@@ -175,7 +221,12 @@ fn stdio_path(fd: u64) -> PathBuf {
 type Handler = fn(&mut Kernel, [u64; 8]) -> Outcome;
 const HANDLERS: &[(i32, Handler)] = &[
     (-28, |_, _| Outcome::Mach(TASK_SELF_NAME)), // task_self_trap
+    (-27, |k, _| Outcome::Mach(k.ports.thread_self())), // thread_self_trap
     (-26, |k, _| Outcome::Mach(k.ports.allocate_reply())), // mach_reply_port
+    (-18, |k, a| {
+        // mach_port_name_t is a 32-bit word even on ARM64.
+        Outcome::Mach(k.ports.deallocate_thread_send(a[0] as u32, a[1] as u32))
+    }),
     (1, |k, a| {
         k.exited = true;
         Outcome::Exit(a[0] as u8)
@@ -183,8 +234,9 @@ const HANDLERS: &[(i32, Handler)] = &[
     (3, |k, a| bsd(k.read(a))),
     (4, |k, a| bsd(k.write(a))),
     (5, |k, a| bsd(k.open(a))),
-    (6, |k, a| bsd(k.fds.remove(&a[0]).map(|_| 0).ok_or(EBADF))),
+    (6, |k, a| bsd(k.fds.close(a[0]))),
     (20, |_, _| Outcome::BsdOk(1)),
+    (41, |k, a| bsd(k.fds.dup(a[0]))),
     (73, |k, a| bsd(k.unmap(a))),
     // No authenticated process record exists yet. Never write a status
     // word for an untrusted process or grant access to other processes.
@@ -196,6 +248,8 @@ const HANDLERS: &[(i32, Handler)] = &[
     // XNU 4570 bsd/kern/kern_prot.c: issetugid reads the process P_SUGID bit.
     (327, |k, _| Outcome::BsdOk(u64::from(k.sugid))),
     (338, |k, a| bsd(k.stat64(a))),
+    // BSD thread_selfid returns the sole fixture thread's ID, not a port.
+    (372, |_, _| Outcome::BsdOk(FIXTURE_THREAD_ID)),
 ];
 
 fn bsd(result: Result<u64, u32>) -> Outcome {
@@ -266,7 +320,8 @@ impl Kernel {
         self.sugid = true;
     }
 
-    /// Bytes written to the synthetic stdout or stderr descriptor.
+    /// Bytes captured by the original stdout or stderr stream, even if the
+    /// descriptor was duplicated, closed, or reassigned.
     pub fn output(&self, fd: u64) -> Option<&[u8]> {
         if !matches!(fd, 1 | 2) {
             return None;
@@ -351,26 +406,21 @@ impl Kernel {
         if !self.files.contains_key(&path) && self.files.len() >= 64 {
             return Err(28); // ENOSPC
         }
-        let fd = (3..MAX_FDS)
-            .find(|fd| !self.fds.contains_key(fd))
-            .ok_or(24_u32)?;
-        let bytes = self.files.entry(path.clone()).or_default();
+        // An exhausted descriptor table must not create or truncate the file.
+        let fd = self.fds.insert(OpenFileDescription {
+            path: path.clone(),
+            cursor: 0,
+            flags: access,
+        })?;
+        let bytes = self.files.entry(path).or_default();
         if flags & TRUNC != 0 {
             bytes.clear();
         }
-        self.fds.insert(
-            fd,
-            Descriptor {
-                path,
-                cursor: 0,
-                flags: access,
-            },
-        );
         Ok(fd)
     }
 
     fn read(&mut self, [fd, address, count, ..]: [u64; 8]) -> Result<u64, u32> {
-        let descriptor = self.fds.get(&fd).filter(|d| d.flags != 1).ok_or(EBADF)?;
+        let descriptor = self.fds.get(fd).filter(|d| d.flags != 1).ok_or(EBADF)?;
         let count = Self::io_length(count)?;
         if count == 0 {
             return Ok(0);
@@ -382,13 +432,13 @@ impl Kernel {
         if length != 0 {
             let bytes = file[start..start + length].to_vec();
             self.put_guest_bytes(address, &bytes)?;
-            self.fds.get_mut(&fd).ok_or(EBADF)?.cursor += length;
+            self.fds.get_mut(fd).ok_or(EBADF)?.cursor += length;
         }
         Ok(length as u64)
     }
 
     fn write(&mut self, [fd, address, count, ..]: [u64; 8]) -> Result<u64, u32> {
-        let descriptor = self.fds.get(&fd).filter(|d| d.flags != 0).ok_or(EBADF)?;
+        let descriptor = self.fds.get(fd).filter(|d| d.flags != 0).ok_or(EBADF)?;
         if count == 0 {
             return Ok(0);
         }
@@ -403,7 +453,7 @@ impl Kernel {
         let file = self.files.get_mut(&descriptor.path).ok_or(ENOENT)?;
         file.resize(file.len().max(end), 0);
         file[start..end].copy_from_slice(&bytes);
-        self.fds.get_mut(&fd).ok_or(EBADF)?.cursor = end;
+        self.fds.get_mut(fd).ok_or(EBADF)?.cursor = end;
         Ok(count)
     }
 
@@ -469,7 +519,8 @@ mod port_namespace_tests {
     #[test]
     fn exhausted_reply_space_never_returns_dead_or_reuses_a_name() {
         let mut ports = PortNamespace {
-            next_replies: MACH_PORT_DEAD - 1..MACH_PORT_DEAD,
+            next_names: MACH_PORT_DEAD - 1..MACH_PORT_DEAD,
+            ..PortNamespace::default()
         };
         assert_eq!(ports.allocate_reply(), MACH_PORT_DEAD - 1);
         assert_eq!(ports.allocate_reply(), MACH_PORT_NULL);

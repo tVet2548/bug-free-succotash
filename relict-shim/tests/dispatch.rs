@@ -65,6 +65,51 @@ fn close_invalidates_descriptor() {
     assert_eq!(call(&mut k, 6, &[fd]), BsdError(9));
 }
 
+#[test]
+fn dup_shares_open_state_and_close_only_invalidates_one_alias() {
+    let mut k = Kernel::default();
+    let writer = opened(&mut k, b"/f\0", 0x201);
+    let address = GUEST_BASE + 128;
+    k.put_guest_bytes(address, b"abc").unwrap();
+    assert_eq!(call(&mut k, 4, &[writer, address, 3]), BsdOk(3));
+
+    let reader = opened(&mut k, b"/f\0", 0);
+    let independent = opened(&mut k, b"/f\0", 0);
+    assert_eq!(call(&mut k, 6, &[writer]), BsdOk(0));
+    assert_eq!(call(&mut k, 41, &[reader]), BsdOk(writer));
+    assert_eq!(call(&mut k, 4, &[writer, address, 1]), BsdError(9));
+    for (fd, byte) in [(reader, b"a"), (writer, b"b"), (independent, b"a")] {
+        assert_eq!(call(&mut k, 3, &[fd, address, 1]), BsdOk(1));
+        assert_eq!(k.guest_bytes(address, 1).unwrap(), byte);
+    }
+
+    assert_eq!(call(&mut k, 6, &[reader]), BsdOk(0));
+    assert_eq!(call(&mut k, 3, &[writer, address, 1]), BsdOk(1));
+    assert_eq!(k.guest_bytes(address, 1).unwrap(), b"c");
+    assert_eq!(call(&mut k, 41, &[reader]), BsdError(9));
+    assert_eq!(call(&mut Kernel::default(), 41, &[writer]), BsdError(9));
+}
+
+#[test]
+fn dup_respects_slot_limit_and_reuses_closed_stdio_slots() {
+    let mut k = Kernel::default();
+    assert_eq!(call(&mut k, 6, &[0]), BsdOk(0));
+    assert_eq!(call(&mut k, 41, &[1]), BsdOk(0));
+    for fd in 3..256 {
+        assert_eq!(call(&mut k, 41, &[1]), BsdOk(fd));
+    }
+    assert_eq!(call(&mut k, 41, &[1]), BsdError(24));
+    assert_eq!(call(&mut k, 41, &[u64::MAX]), BsdError(9));
+    k.put_guest_bytes(GUEST_BASE, b"ab").unwrap();
+    assert_eq!(call(&mut k, 4, &[0, GUEST_BASE, 1]), BsdOk(1));
+    assert_eq!(call(&mut k, 6, &[1]), BsdOk(0));
+    assert_eq!(call(&mut k, 4, &[0, GUEST_BASE + 1, 1]), BsdOk(1));
+    assert_eq!(k.output(1), Some(b"ab".as_slice()));
+    let fd = opened(&mut k, b"/new\0", 0x201);
+    assert_eq!(fd, 1);
+    assert_eq!(k.output(1), Some(b"ab".as_slice()));
+}
+
 fn map(k: &mut Kernel, length: usize) -> Outcome {
     call(k, 197, &[0, length as u64, 3, 0x1002, u64::MAX, 0])
 }
@@ -141,6 +186,43 @@ fn mach_reply_port_allocates_in_each_guest_task() {
         Arm64Reply::Mach { x0: 4 }
     );
     assert_eq!(call(&mut b, -26, &[]), Mach(3));
+}
+
+#[test]
+fn thread_send_right_retires_only_after_the_last_deallocation() {
+    use relict_shim::{Arm64Reply, ARM64_CARRY};
+
+    let mut k = Kernel::default();
+    let mut other = Kernel::default();
+    let Mach(task) = call(&mut k, -28, &[]) else {
+        panic!("missing task port");
+    };
+    let Mach(thread) = call(&mut k, -27, &[]) else {
+        panic!("missing thread port");
+    };
+    assert!(![0, task, u32::MAX].contains(&thread));
+    let task = u64::from(task);
+    let release = [task, u64::from(thread)];
+
+    assert_eq!(call(&mut k, -26, &[]), Mach(2));
+    assert_ne!(thread, 2);
+    assert_eq!(call(&mut other, -18, &release), Mach(15));
+    assert_eq!(call(&mut k, -27, &[]), Mach(thread));
+    assert_eq!(call(&mut k, -18, &[2, release[1]]), Mach(0x1000_0003));
+    assert_eq!(call(&mut k, -18, &release), Mach(0));
+    assert_eq!(call(&mut k, -27, &[]), Mach(thread));
+    assert_eq!(call(&mut k, -18, &release), Mach(0));
+    assert_eq!(call(&mut k, -18, &release), Mach(0));
+    assert_eq!(call(&mut k, -18, &release), Mach(15));
+    assert_ne!(call(&mut k, -27, &[]), Mach(thread));
+    assert_eq!(call(&mut k, -18, &[task, 2]), Mach(17));
+    assert_eq!(call(&mut k, -18, &[task, 0]), Mach(0));
+    assert_eq!(call(&mut k, -18, &[task, u64::from(u32::MAX)]), Mach(0));
+    assert_eq!(
+        call(&mut k, -18, &release).arm64_reply(ARM64_CARRY),
+        Arm64Reply::Mach { x0: 15 }
+    );
+    assert_eq!(call(&mut k, 372, &[]), BsdOk(1));
 }
 
 #[test]
@@ -247,9 +329,9 @@ fn seeded_dispatch_fuzz() {
         state ^= state << 17;
         state
     };
-    let selectors = [-28, -26, 1, 3, 4, 5, 6, 20, 55, 73, 197];
+    let selectors = [-28, -27, -26, -18, 1, 3, 4, 5, 6, 20, 41, 55, 73, 197, 372];
     let mut k = Kernel::default();
-    let mut exercised = [false; 11];
+    let mut exercised = [false; 15];
     for i in 0..100_000 {
         let mut args: [u64; 8] = std::array::from_fn(|_| next());
         let number = if i % 2 == 0 {
