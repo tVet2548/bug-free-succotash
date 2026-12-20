@@ -513,6 +513,9 @@ impl Kernel {
 mod fixture;
 
 #[cfg(test)]
+mod fixture_ipc;
+
+#[cfg(test)]
 mod port_namespace_tests {
     use super::*;
 

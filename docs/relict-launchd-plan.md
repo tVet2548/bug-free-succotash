@@ -54,7 +54,15 @@ Relict implements these operations in its Rust shim for the process fixture. [iD
 - `dup` points a new slot at the same open file description. The aliases share offset and access mode. Separate opens have independent offsets, and a close releases only that slot. `open` and `dup` can reuse slots 0–2 after close; the fixture still collects the original stdout and stderr streams even after slot reassignment. Guest descriptors never refer to host descriptors.
 - The single fixture thread has a stable numeric ID, distinct from its Mach thread port. Repeated `thread_self_trap` calls retain the same send right. The final deallocation retires its name. The fixture accepts deallocation only in its own namespace; its task identity remains reserved and its reply ports are receive only. There is no general message delivery or real process startup in this test.
 
-Next IPC milestone: an authored request and reply between two fixture tasks, with explicit ownership, a bounded queue, and teardown that drops pending deliveries. The real firmware trace still stops at the cache execution boundary.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:71b13e03a303aaa941a6251a99fa429e969651e1a2327bf1dcc0acd83f6f6711 -->
+
+The [two-task IPC fixture](../relict-shim/src/fixture_ipc.rs) checks request ordering, capacity, one-use reply authorization, and teardown. iDroid's [task-local port entries](https://github.com/tiann/iDroid/blob/60710777dd401b5d7846961d7ba6aebc6b7b0851/kernel/ipc.cpp#L188-L200), [queue cleanup](https://github.com/tiann/iDroid/blob/60710777dd401b5d7846961d7ba6aebc6b7b0851/kernel/ipc.cpp#L1151-L1178), and [send-once test](https://github.com/tiann/iDroid/blob/60710777dd401b5d7846961d7ba6aebc6b7b0851/tests/guest/sendonce.c#L42-L53) informed those contracts. The fixture reserves each request's slot until its reply is read. This is a test limit, not Darwin's port queue policy.
+
+Run `cargo test --locked --manifest-path relict-shim/Cargo.toml --features fixture --quiet`. This model only runs in Rust tests. It uses authored bytes and has no guest message decoder, host IPC or firmware execution.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Parallel device work after host contracts
 
