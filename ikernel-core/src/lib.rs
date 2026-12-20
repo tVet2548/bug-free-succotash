@@ -1,0 +1,297 @@
+//! Host-testable Darwin dispatch. Adapters own register capture and ABI writeback.
+#![forbid(unsafe_code)]
+
+use core_sandbox::vfs::normalize_guest_path;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
+
+pub const GUEST_BASE: u64 = 0x10000;
+pub const PAGE_SIZE: usize = 16384;
+const LIMIT: usize = 1024 * 1024;
+const MAX_FDS: u64 = 256;
+const MAX_LOG: usize = 64;
+const EINVAL: u32 = 22;
+const EFAULT: u32 = 14;
+const EBADF: u32 = 9;
+const ENOENT: u32 = 2;
+const ENOMEM: u32 = 12;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Call {
+    pub number: i32,
+    pub args: [u64; 8],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Outcome {
+    BsdOk(u64),
+    BsdError(u32),
+    Mach(u32),
+    Exit(u8),
+    Unsupported(i32),
+    Exited,
+}
+
+/// A normalized call boundary for any interception adapter.
+pub trait Dispatcher {
+    fn dispatch(&mut self, call: Call) -> Outcome;
+}
+
+struct Descriptor {
+    path: PathBuf,
+    cursor: usize,
+    flags: u64,
+}
+
+pub struct Kernel {
+    files: BTreeMap<PathBuf, Vec<u8>>,
+    fds: BTreeMap<u64, Descriptor>,
+    memory: BTreeMap<u64, Vec<u8>>,
+    next_address: u64,
+    mapped_bytes: usize,
+    exited: bool,
+    unsupported: VecDeque<i32>,
+}
+
+impl Default for Kernel {
+    fn default() -> Self {
+        let mut files = BTreeMap::new();
+        let mut fds = BTreeMap::new();
+        for fd in 0..=2 {
+            // NUL makes this key unreachable through the guest path normalizer.
+            let path = stdio_path(fd);
+            files.insert(path.clone(), Vec::new());
+            fds.insert(
+                fd,
+                Descriptor {
+                    path,
+                    cursor: 0,
+                    flags: u64::from(fd != 0),
+                },
+            );
+        }
+        Self {
+            files,
+            fds,
+            memory: BTreeMap::from([(GUEST_BASE, vec![0; PAGE_SIZE])]),
+            next_address: GUEST_BASE + PAGE_SIZE as u64,
+            mapped_bytes: 0,
+            exited: false,
+            unsupported: VecDeque::new(),
+        }
+    }
+}
+
+fn stdio_path(fd: u64) -> PathBuf {
+    PathBuf::from(format!("\0stdio-{fd}"))
+}
+
+type Handler = fn(&mut Kernel, [u64; 8]) -> Outcome;
+const HANDLERS: &[(i32, Handler)] = &[
+    (-28, |_, _| Outcome::Mach(1)), // task_self_trap
+    (-26, |_, _| Outcome::Mach(2)), // mach_reply_port, single simulated thread
+    (1, |k, a| {
+        k.exited = true;
+        Outcome::Exit(a[0] as u8)
+    }),
+    (3, |k, a| bsd(k.read(a))),
+    (4, |k, a| bsd(k.write(a))),
+    (5, |k, a| bsd(k.open(a))),
+    (6, |k, a| bsd(k.fds.remove(&a[0]).map(|_| 0).ok_or(EBADF))),
+    (20, |_, _| Outcome::BsdOk(1)),
+    (73, |k, a| bsd(k.unmap(a))),
+    (197, |k, a| bsd(k.map(a))),
+];
+
+fn bsd(result: Result<u64, u32>) -> Outcome {
+    match result {
+        Ok(value) => Outcome::BsdOk(value),
+        Err(errno) => Outcome::BsdError(errno),
+    }
+}
+
+impl Dispatcher for Kernel {
+    fn dispatch(&mut self, call: Call) -> Outcome {
+        if self.exited {
+            return Outcome::Exited;
+        }
+        match HANDLERS.binary_search_by_key(&call.number, |entry| entry.0) {
+            Ok(index) => HANDLERS[index].1(self, call.args),
+            Err(_) => {
+                if self.unsupported.len() == MAX_LOG {
+                    self.unsupported.pop_front();
+                }
+                self.unsupported.push_back(call.number);
+                Outcome::Unsupported(call.number)
+            }
+        }
+    }
+}
+
+impl Kernel {
+    /// Bytes written to the synthetic stdout or stderr descriptor.
+    pub fn output(&self, fd: u64) -> Option<&[u8]> {
+        if !matches!(fd, 1 | 2) {
+            return None;
+        }
+        self.files.get(&stdio_path(fd)).map(Vec::as_slice)
+    }
+
+    /// Unknown selectors, in dispatch order. Logging has no host I/O.
+    pub fn unsupported_log(&self) -> &VecDeque<i32> {
+        &self.unsupported
+    }
+
+    fn region(&self, address: u64) -> Result<(u64, usize), u32> {
+        let (&base, _) = self.memory.range(..=address).next_back().ok_or(EFAULT)?;
+        Ok((base, usize::try_from(address - base).map_err(|_| EFAULT)?))
+    }
+
+    pub fn guest_bytes(&self, address: u64, length: usize) -> Result<&[u8], u32> {
+        let (base, offset) = self.region(address)?;
+        let end = offset.checked_add(length).ok_or(EFAULT)?;
+        self.memory[&base].get(offset..end).ok_or(EFAULT)
+    }
+
+    pub fn put_guest_bytes(&mut self, address: u64, bytes: &[u8]) -> Result<(), u32> {
+        let (base, offset) = self.region(address)?;
+        let end = offset.checked_add(bytes.len()).ok_or(EFAULT)?;
+        self.memory
+            .get_mut(&base)
+            .ok_or(EFAULT)?
+            .get_mut(offset..end)
+            .ok_or(EFAULT)?
+            .copy_from_slice(bytes);
+        Ok(())
+    }
+
+    fn path(&self, address: u64) -> Result<PathBuf, u32> {
+        let (base, offset) = self.region(address)?;
+        let tail = self.memory[&base].get(offset..).ok_or(EFAULT)?;
+        let end = tail
+            .iter()
+            .take(1024)
+            .position(|b| *b == 0)
+            .ok_or(if tail.len() < 1024 { EFAULT } else { 63_u32 })?;
+        let raw = std::str::from_utf8(&tail[..end]).map_err(|_| EINVAL)?;
+        let path = normalize_guest_path(raw).map_err(|_| EINVAL)?;
+        if path.as_os_str().is_empty() {
+            return Err(21); // EISDIR
+        }
+        Ok(path)
+    }
+
+    fn open(&mut self, [address, flags, ..]: [u64; 8]) -> Result<u64, u32> {
+        const CREAT: u64 = 0x200;
+        const TRUNC: u64 = 0x400;
+        let access = flags & 3;
+        if access == 3 || flags & !(3 | CREAT | TRUNC) != 0 || (flags & TRUNC != 0 && access == 0) {
+            return Err(EINVAL);
+        }
+        let path = self.path(address)?;
+        if !self.files.contains_key(&path) && flags & CREAT == 0 {
+            return Err(ENOENT);
+        }
+        // Limit fixture state independently of guest-provided addresses and lengths.
+        if !self.files.contains_key(&path) && self.files.len() >= 64 {
+            return Err(28); // ENOSPC
+        }
+        let fd = (3..MAX_FDS)
+            .find(|fd| !self.fds.contains_key(fd))
+            .ok_or(24_u32)?;
+        let bytes = self.files.entry(path.clone()).or_default();
+        if flags & TRUNC != 0 {
+            bytes.clear();
+        }
+        self.fds.insert(
+            fd,
+            Descriptor {
+                path,
+                cursor: 0,
+                flags: access,
+            },
+        );
+        Ok(fd)
+    }
+
+    fn read(&mut self, [fd, address, count, ..]: [u64; 8]) -> Result<u64, u32> {
+        let descriptor = self.fds.get(&fd).filter(|d| d.flags != 1).ok_or(EBADF)?;
+        let file = &self.files[&descriptor.path];
+        let start = descriptor.cursor.min(file.len());
+        let length = (count.min((file.len() - start) as u64)) as usize;
+        if length != 0 {
+            let bytes = file[start..start + length].to_vec();
+            self.put_guest_bytes(address, &bytes)?;
+            self.fds.get_mut(&fd).ok_or(EBADF)?.cursor += length;
+        }
+        Ok(length as u64)
+    }
+
+    fn write(&mut self, [fd, address, count, ..]: [u64; 8]) -> Result<u64, u32> {
+        let descriptor = self.fds.get(&fd).filter(|d| d.flags != 0).ok_or(EBADF)?;
+        if count == 0 {
+            return Ok(0);
+        }
+        let length = usize::try_from(count).map_err(|_| EINVAL)?;
+        let start = descriptor.cursor;
+        let end = start
+            .checked_add(length)
+            .filter(|end| *end <= LIMIT)
+            .ok_or(28_u32)?;
+        let bytes = self.guest_bytes(address, length)?.to_vec();
+        let file = self.files.get_mut(&descriptor.path).ok_or(ENOENT)?;
+        file.resize(file.len().max(end), 0);
+        file[start..end].copy_from_slice(&bytes);
+        self.fds.get_mut(&fd).ok_or(EBADF)?.cursor = end;
+        Ok(count)
+    }
+
+    fn page_length(length: u64) -> Result<usize, u32> {
+        let length = usize::try_from(length).map_err(|_| EINVAL)?;
+        if length == 0 {
+            return Err(EINVAL);
+        }
+        length
+            .checked_add(PAGE_SIZE - 1)
+            .map(|n| n & !(PAGE_SIZE - 1))
+            .ok_or(EINVAL)
+    }
+
+    fn map(&mut self, [hint, len, prot, flags, fd, offset, ..]: [u64; 8]) -> Result<u64, u32> {
+        // Model only anonymous, private read/write mappings; no host VM operations.
+        if hint != 0 || prot != 3 || flags != 0x1002 || fd as u32 != u32::MAX || offset != 0 {
+            return Err(EINVAL);
+        }
+        let length = Self::page_length(len)?;
+        if length > LIMIT - self.mapped_bytes {
+            return Err(ENOMEM);
+        }
+        let address = self.next_address;
+        self.next_address = address.checked_add(length as u64).ok_or(ENOMEM)?;
+        self.memory.insert(address, vec![0; length]);
+        self.mapped_bytes += length;
+        Ok(address)
+    }
+
+    fn unmap(&mut self, [address, len, ..]: [u64; 8]) -> Result<u64, u32> {
+        let length = Self::page_length(len)?;
+        if address % PAGE_SIZE as u64 != 0 {
+            return Err(EINVAL);
+        }
+        let (base, offset) = self.region(address).map_err(|_| EINVAL)?;
+        let end = offset.checked_add(length).ok_or(EINVAL)?;
+        if base == GUEST_BASE || end > self.memory[&base].len() {
+            return Err(EINVAL);
+        }
+        let mut region = self.memory.remove(&base).ok_or(EINVAL)?;
+        if end < region.len() {
+            self.memory.insert(base + end as u64, region.split_off(end));
+        }
+        if offset != 0 {
+            region.truncate(offset);
+            self.memory.insert(base, region);
+        }
+        self.mapped_bytes -= length;
+        Ok(0)
+    }
+}

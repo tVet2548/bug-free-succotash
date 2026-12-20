@@ -75,48 +75,7 @@ impl SandboxVfs {
     /// `<sandbox_root>/rootfs`. Rejects any traversal (`..`) that attempts to climb above `/`,
     /// and verifies symlink safety for existing path prefixes.
     pub fn resolve_guest_path(&self, guest_path: &str) -> Result<PathBuf, VfsError> {
-        if guest_path.is_empty() || guest_path.contains('\0') {
-            return Err(VfsError::InvalidPath);
-        }
-
-        // Normalize guest path components in virtual iOS root namespace.
-        let mut stack: Vec<String> = Vec::new();
-        let normalized_input = guest_path.replace('\\', "/");
-
-        for comp in Path::new(&normalized_input).components() {
-            match comp {
-                Component::RootDir | Component::CurDir => {}
-                Component::ParentDir => {
-                    if stack.pop().is_none() {
-                        return Err(VfsError::EscapeAttempt(guest_path.to_string()));
-                    }
-                }
-                Component::Normal(seg) => {
-                    let s = seg.to_str().ok_or(VfsError::InvalidPath)?;
-                    if s == ".." {
-                        if stack.pop().is_none() {
-                            return Err(VfsError::EscapeAttempt(guest_path.to_string()));
-                        }
-                    } else if s != "." && !s.is_empty() {
-                        stack.push(s.to_string());
-                    }
-                }
-                Component::Prefix(_) => return Err(VfsError::InvalidPath),
-            }
-        }
-
-        // Redirect iOS `/var` -> `/private/var`, `/tmp` -> `/private/tmp`, `/etc` -> `/private/etc`
-        // matching Darwin XNU symlink semantics without creating host-escape symlinks.
-        if let Some(first) = stack.first() {
-            if first == "var" || first == "tmp" || first == "etc" {
-                stack.insert(0, "private".to_string());
-            }
-        }
-
-        let mut resolved = self.rootfs_root.clone();
-        for seg in &stack {
-            resolved.push(seg);
-        }
+        let resolved = self.rootfs_root.join(normalize_guest_path(guest_path)?);
 
         // Verify the deepest existing ancestor does not escape rootfs via host symlink.
         let mut probe = resolved.clone();
@@ -135,6 +94,54 @@ impl SandboxVfs {
 
         Ok(resolved)
     }
+}
+
+/// Resolve a guest path relative to its virtual root without host filesystem I/O.
+pub fn normalize_guest_path(guest_path: &str) -> Result<PathBuf, VfsError> {
+    if guest_path.is_empty() || guest_path.contains('\0') {
+        return Err(VfsError::InvalidPath);
+    }
+
+    // Normalize guest path components in virtual iOS root namespace.
+    let mut stack: Vec<String> = Vec::new();
+    let normalized_input = guest_path.replace('\\', "/");
+
+    for comp in Path::new(&normalized_input).components() {
+        match comp {
+            Component::RootDir | Component::CurDir => {}
+            Component::ParentDir => {
+                if stack.pop().is_none() {
+                    return Err(VfsError::EscapeAttempt(guest_path.to_string()));
+                }
+            }
+            Component::Normal(seg) => {
+                let s = seg.to_str().ok_or(VfsError::InvalidPath)?;
+                if s == ".." {
+                    if stack.pop().is_none() {
+                        return Err(VfsError::EscapeAttempt(guest_path.to_string()));
+                    }
+                } else if s != "." && !s.is_empty() {
+                    stack.push(s.to_string());
+                }
+            }
+            Component::Prefix(_) => return Err(VfsError::InvalidPath),
+        }
+    }
+
+    // Redirect iOS `/var` -> `/private/var`, `/tmp` -> `/private/tmp`, `/etc` -> `/private/etc`
+    // matching Darwin XNU symlink semantics without creating host-escape symlinks.
+    if let Some(first) = stack.first() {
+        if first == "var" || first == "tmp" || first == "etc" {
+            stack.insert(0, "private".to_string());
+        }
+    }
+
+    let mut resolved = PathBuf::new();
+    for seg in &stack {
+        resolved.push(seg);
+    }
+
+    Ok(resolved)
 }
 
 #[cfg(test)]
