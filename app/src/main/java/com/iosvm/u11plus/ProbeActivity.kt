@@ -12,13 +12,12 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
-import java.util.concurrent.FutureTask
-import java.util.concurrent.TimeUnit
 
 open class ProbeActivity : AppCompatActivity() {
     protected open val launchScreen = false
@@ -79,7 +78,7 @@ open class ProbeActivity : AppCompatActivity() {
         setContentView(ScrollView(this).apply { addView(panel) })
     }
 
-    private fun runChild(mode: String?): String {
+    private suspend fun runChild(mode: String?): String {
         val crashTest = mode == "--crash-test"
         val uname = Os.uname()
         val header = "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})\n" +
@@ -97,48 +96,11 @@ open class ProbeActivity : AppCompatActivity() {
                 throw IOException("Probe missing or not executable: ${executable.absolutePath}")
             }
             val command = listOf(executable.absolutePath) + listOfNotNull(mode)
-            val child = ProcessBuilder(command).redirectErrorStream(true).start()
-            val collect = FutureTask {
-                child.inputStream.buffered().use { input ->
-                    val lines = mutableListOf<String>()
-                    val line = StringBuilder()
-                    while (lines.size < 15) {
-                        val byte = input.read()
-                        if (byte == -1) {
-                            if (line.isNotEmpty()) lines.add(line.toString())
-                            break
-                        }
-                        if (byte == 10) {
-                            lines.add(line.toString().trimEnd('\r'))
-                            line.clear()
-                        } else if (line.length < 1024) {
-                            line.append(byte.toChar())
-                        }
-                    }
-                    // Continue draining without retaining any additional output.
-                    val buffer = ByteArray(4096)
-                    while (input.read(buffer) != -1) Unit
-                    lines
-                }
-            }
-            Thread(collect, "relict-probe-output").apply { isDaemon = true }.start()
-            try {
-                val exited = child.waitFor(8, TimeUnit.SECONDS)
-                if (!exited) child.destroyForcibly()
-                val lines = collect.get(2, TimeUnit.SECONDS)
-                val passed = exited && child.exitValue() == 0 && lines.any { it.startsWith("PASS:") }
-                val verdict = when {
-                    crashTest && exited && child.exitValue() == 139 &&
-                        lines.contains("Child entering intentional fault") -> "PASS: child fault isolated"
-                    passed && !crashTest -> "PASS"
-                    !exited -> "FAIL: probe timed out"
-                    else -> "FAIL: probe exit ${child.exitValue()}"
-                }
-                "$verdict\n${lines.joinToString("\n")}"
-            } finally {
-                if (child.isAlive) child.destroyForcibly()
-                collect.cancel(true)
-            }
+            // Destroying the Activity must interrupt the blocking waits too.
+            executeProbe(command, crashTest)
+        } catch (e: CancellationException) {
+            // Never overwrite a newer run's log with a cancelled result.
+            throw e
         } catch (e: Exception) {
             "FAIL: ${e.message ?: e.javaClass.simpleName}"
         }

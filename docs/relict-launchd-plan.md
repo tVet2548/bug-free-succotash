@@ -64,7 +64,29 @@ Run `cargo test --locked --manifest-path relict-shim/Cargo.toml --features fixtu
 
 <!-- /coderabbit-ai-generated:v1 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:a74b33337d8f3b1b95a2f4fd380a5b39cbed22ddf1b5628de552a7723628d24f -->
+
+## Ordinary Android app: integration order
+
+Design reference: [Weishu's iDroid at 6071077](https://github.com/tiann/iDroid/blob/60710777dd401b5d7846961d7ba6aebc6b7b0851/docs/architecture.md). Its process-per-child and private device channels are useful boundaries. Relict uses its own Rust call dispatcher, API 28 activity and D10AP ARM64 data layouts. The newer arm64e cache and guest protocols in the reference are incompatible with this target.
+
+1. **Protect the Android process.** Run the packaged native child under the application UID. Interrupt waits on Activity cancellation, bound output, reap the child after timeout, then test immediate restart. The current Start fixture exercises task and reply ports, thread send-right release, the 24 MHz monotonic counter and BSD carry replies. Verify crash recovery again on the HTC before enabling a firmware child.
+2. **Verify the input.** Keep System read-only in app-private storage and keep Data separate. Check each executable's page seals and metadata, including launchd's embedded Info.plist. Require an independently authenticated System inventory bound to immutable mapped bytes and a process trust decision. A hash match alone cannot grant platform entitlements.
+3. **Trace startup.** Follow [15G77 diagnostics](relict-launchd-probe-validation.md). Keep the Linux tracing supervisor out of the APK. Before transferring execution, verify the Android trap adapter covers every guest code range, including the cache, and preserves Mach register semantics. Require actual libSystem initialization and launchd entry with clean child teardown.
+4. **Connect services.** The synthetic IPC model supports cancelling queued and received requests. Cancellation frees a slot and invalidates an outstanding reply token; committed replies remain readable. Next, implement the observed Mach messages with bounded copies and per-task rights, then require an actual service to register, exit and restart.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:119fcbdc1b34b7fd9e81f27d4061edf582c8311f44084ce1be7e1f682cd56243 -->
+
+5. **Deliver the session.** Use app-private channels for frames, touch and PCM, bound each queue, and reject stale session IDs. Require a real SpringBoard frame and touch response, network requests and guest audio across cold starts on the HTC. Android runs ARM64 natively; QEMU is only the Linux test harness.
+
 ## Parallel device work after host contracts
+
+<!-- /coderabbit-ai-generated:v1 -->
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
