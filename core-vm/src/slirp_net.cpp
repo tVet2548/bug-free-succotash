@@ -57,11 +57,11 @@ SlirpEngine::~SlirpEngine() {
 
 void SlirpEngine::setEnabled(bool enabled) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!enabled && enabled_) clearConnectionsLocked();
     enabled_ = enabled;
 }
 
-void SlirpEngine::reset() {
-    std::lock_guard<std::mutex> lock(mutex_);
+void SlirpEngine::clearConnectionsLocked() {
     for (auto& u : udpSessions_) {
         if (u.fd >= 0) close(u.fd);
     }
@@ -71,6 +71,11 @@ void SlirpEngine::reset() {
     udpSessions_.clear();
     tcpSessions_.clear();
     rxQueue_.clear();
+}
+
+void SlirpEngine::reset() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    clearConnectionsLocked();
     txFrames_ = 0;
     rxFrames_ = 0;
     arpReplies_ = 0;

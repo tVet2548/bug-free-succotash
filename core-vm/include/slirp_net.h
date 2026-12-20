@@ -28,6 +28,8 @@ public:
     SlirpEngine(const SlirpEngine&) = delete;
     SlirpEngine& operator=(const SlirpEngine&) = delete;
 
+    /// Disabling closes host sockets and discards pending guest RX frames.
+    /// Traffic counters remain cumulative until reset().
     void setEnabled(bool enabled);
     void reset();
 
@@ -77,6 +79,7 @@ private:
                                 uint32_t dstIpBe,
                                 const std::vector<uint8_t>& l4Payload);
     void enqueueEthernetFrame(std::vector<uint8_t> frame);
+    void clearConnectionsLocked();
 
     static uint16_t ipChecksum(const uint8_t* data, size_t len);
     static uint16_t l4Checksum(uint32_t srcIpBe,
