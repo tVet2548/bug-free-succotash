@@ -245,9 +245,10 @@ static struct image map_cache(const char *path) {
     return im;
 }
 
-static uintptr_t build_stack(uintptr_t header) {
-    static const char path[] = "/relict/entry-probe";
-    static const char exec[] = "executable_path=/relict/entry-probe";
+static uintptr_t build_stack(uintptr_t header, const char *path) {
+    const char prefix[] = "executable_path=";
+    size_t path_bytes = strlen(path) + 1;
+    if (path_bytes > 1024) fail("startup path too long");
     const size_t stack_size = 1024 * 1024;
     unsigned char *guard = mmap(NULL, (size_t)page + stack_size, PROT_NONE,
                                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -259,11 +260,13 @@ static uintptr_t build_stack(uintptr_t header) {
     char canary[40];
     snprintf(canary, sizeof(canary), "stack_guard=0x%016" PRIx64, random & ~UINT64_C(0xff));
     unsigned char *top = bottom + stack_size;
-    top -= sizeof(path);
-    memcpy(top, path, sizeof(path));
+    top -= path_bytes;
+    memcpy(top, path, path_bytes);
     uintptr_t argv0 = (uintptr_t)top;
-    top -= sizeof(exec);
-    memcpy(top, exec, sizeof(exec));
+    top -= path_bytes;
+    memcpy(top, path, path_bytes);
+    top -= sizeof(prefix) - 1;
+    memcpy(top, prefix, sizeof(prefix) - 1);
     uintptr_t apple0 = (uintptr_t)top;
     top -= strlen(canary) + 1;
     memcpy(top, canary, strlen(canary) + 1);
@@ -559,12 +562,13 @@ static void probe(struct image dyld, uintptr_t sp, bool trace_reply_port, bool t
 #endif
 
 int main(int argc, char **argv) {
+    bool launchd = argc == 3 && !strcmp(argv[2], "--map-launchd");
     bool map_only = argc == 4 && !strcmp(argv[3], "--map-only");
     bool trace_reply_port = argc == 4 && !strcmp(argv[3], "--reply-port");
     bool trace_thread_id = argc == 4 && !strcmp(argv[3], "--thread-id");
     bool trace_thread_pointer = argc == 4 && !strcmp(argv[3], "--thread-pointer");
     if (argc != 3 && !map_only && !trace_reply_port && !trace_thread_id && !trace_thread_pointer) {
-        fprintf(stderr, "usage: %s PREPARED_ROOT IOS_MAIN_MACHO "
+        fprintf(stderr, "usage: %s PREPARED_ROOT --map-launchd | IOS_MAIN_MACHO "
                         "[--map-only|--reply-port|--thread-id|--thread-pointer]\n", argv[0]);
         return 2;
     }
@@ -576,14 +580,24 @@ int main(int argc, char **argv) {
         asprintf(&cache_path, "%s/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64", argv[1]) < 0)
         sysfail("construct firmware paths");
     struct image dyld = map_macho(dyld_path, true);
-    struct image main = map_macho(argv[2], false);
+    char *launchd_path = NULL;
+    if (launchd && asprintf(&launchd_path, "%s/sbin/launchd", argv[1]) < 0)
+        sysfail("construct launchd path");
+    struct image main = map_macho(launchd ? launchd_path : argv[2], false);
+    free(launchd_path);
     struct image cache = map_cache(cache_path);
     map_darwin_commpage();
     free(dyld_path);
     free(cache_path);
-    uintptr_t sp = build_stack(main.header);
+    uintptr_t sp = build_stack(main.header, launchd ? "/sbin/launchd" : "/relict/entry-probe");
     printf("Mapped: dyld=%zu main=%zu cache=%zu (inactive) entry=%#" PRIx64 " stack=%#" PRIxPTR "\n",
            dyld.count, main.count, cache.count, dyld.entry, sp);
+    if (launchd) {
+        const uint64_t *words = (const uint64_t *)sp;
+        printf("Map only: argv[0]=%s apple[0]=%s\n",
+               (const char *)(uintptr_t)words[2], (const char *)(uintptr_t)words[5]);
+        return 0;
+    }
     if (map_only) return 0;
 #ifdef __aarch64__
     probe(dyld, sp, trace_reply_port || trace_thread_id || trace_thread_pointer,

@@ -58,6 +58,21 @@ def main():
                 raise AssertionError((label, result.returncode, output))
             print(f"PASS: {label}")
 
+        launchd = root / "sbin/launchd"
+        launchd.parent.mkdir(exist_ok=True)
+        cache_path.write_bytes(cache(5))
+        launchd.write_bytes(macho(2, 0x100000000, 5))
+        result = subprocess.run([probe, root, "--map-launchd"], check=True,
+                                capture_output=True, text=True, timeout=10)
+        if "argv[0]=/sbin/launchd apple[0]=executable_path=/sbin/launchd" not in result.stdout:
+            raise AssertionError(result.stdout)
+        launchd.write_bytes(dylinker.read_bytes())
+        result = subprocess.run([probe, root, "--map-launchd"], capture_output=True,
+                                text=True, timeout=10)
+        if result.returncode != 1 or "unsupported thin ARM64" not in result.stderr:
+            raise AssertionError(result)
+        print("PASS: launchd stack identity and wrong image rejection")
+
 
 if __name__ == "__main__":
     main()

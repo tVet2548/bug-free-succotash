@@ -61,7 +61,7 @@ def manifest_board(path):
     return f"{PRODUCT}/{BOARD} identity listed (manifest metadata only)"
 
 
-def image_header(path, file_type):
+def image_header(path, file_type, imports=None):
     size = path.stat().st_size
     with path.open("rb") as file:
         header = file.read(32)
@@ -86,6 +86,14 @@ def image_header(path, file_type):
             _, _, off, span = struct.unpack_from("<4Q", table, pos + 24)
             require(off <= size and span <= size - off, "segment exceeds file bounds")
             executable |= bool(struct.unpack_from("<I", table, pos + 60)[0] & 4 and span)
+        elif imports is not None and cmd in (0xC, 0x80000018, 0x8000001F, 0x80000023, 0x20):
+            # dylib_command: load, weak, re-export, upward, lazy.
+            require(length >= 24, "truncated dylib command")
+            start = struct.unpack_from("<I", table, pos + 8)[0]
+            require(24 <= start < length, "invalid dylib name offset")
+            name, nul, _ = table[pos + start:pos + length].partition(b"\0")
+            require(name and nul, "invalid dylib name")
+            imports.append((name, cmd == 0x80000018))
         elif cmd == 0x1D:  # LC_CODE_SIGNATURE; inventory, not verification
             require(length == 16 and not code_signature, "invalid signature load command")
             off, span = struct.unpack_from("<II", table, pos + 8)
@@ -97,7 +105,7 @@ def image_header(path, file_type):
     return "ARM64 image; signature load command " + ("present" if code_signature else "absent")
 
 
-def cache_header(path):
+def cache_header(path, names=None):
     size = path.stat().st_size
     with path.open("rb") as file:
         header = file.read(32)
@@ -108,6 +116,20 @@ def cache_header(path):
                 "invalid cache mapping table")
         file.seek(offset)
         mappings = file.read(count * 32)
+        if names is not None:
+            # dyld 551 dyld_cache_image_info uses file offsets, not VM addresses.
+            images, total = struct.unpack_from("<II", header, 24)
+            require(0 < total <= 65536 and 32 <= images <= size and total * 32 <= size - images,
+                    "invalid cache image table")
+            file.seek(images)
+            entries = file.read(total * 32)
+            require(len(entries) == total * 32, "truncated cache image table")
+            for (start,) in struct.iter_unpack("<24xI4x", entries):
+                require(start < size, "invalid cache path offset")
+                file.seek(start)
+                name, nul, _ = file.read(1024).partition(b"\0")
+                require(name.startswith(b"/") and nul, "invalid cache path")
+                names.add(name)
     require(len(mappings) == count * 32, "truncated cache mapping table")
     regions = []
     for address, length, offset, maximum, initial in struct.iter_unpack("<3Q2I", mappings):
@@ -125,6 +147,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("system_root", type=Path, help="local, readable System tree")
     parser.add_argument("--ipsw", type=Path, help="optional matching local IPSW for board metadata")
+    parser.add_argument("--imports", action="store_true",
+                        help="check direct executable imports against the 15G77 cache path index")
     args = parser.parse_args()
     try:
         root = args.system_root.resolve(strict=True)
@@ -132,9 +156,8 @@ def main():
     except (OSError, ValueError) as error:
         parser.exit(2, f"System root: {error}\n")
 
-    checks = [(SYSTEM_VERSION, system_version), (CACHE, cache_header)]
-    checks.extend((name, lambda path, kind=kind: image_header(path, kind))
-                  for name, kind in MACH_IMAGES.items())
+    names = set() if args.imports else None
+    checks = [(SYSTEM_VERSION, system_version), (CACHE, lambda path: cache_header(path, names))]
     failed = 0
     for name, check in checks:
         try:
@@ -142,6 +165,22 @@ def main():
         except (OSError, ValueError, plistlib.InvalidFileException, ExpatError) as error:
             failed += 1
             print(f"FAIL {name}: {error}")
+            if name == CACHE:
+                names = None
+    for name, kind in MACH_IMAGES.items():
+        imports = [] if names is not None and kind == 2 else None
+        try:
+            print(f"OK {name}: {image_header(rooted_file(root, name), kind, imports)}")
+        except (OSError, ValueError) as error:
+            failed += 1
+            print(f"FAIL {name}: {error}")
+            continue
+        if imports is not None:
+            missing = [(lib, weak) for lib, weak in imports if lib not in names]
+            print(f"{name}: {len(imports) - len(missing)}/{len(imports)} direct imports indexed")
+            for lib, weak in missing:
+                print(f"{'WEAK' if weak else 'FAIL'} outside cache index: {lib!r}")
+                failed += int(not weak)
     if args.ipsw:
         try:
             print(f"OK IPSW: {manifest_board(args.ipsw)}")

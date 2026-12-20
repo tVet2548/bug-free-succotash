@@ -2,7 +2,7 @@ name: Build Relict Android APK
 
 on:
   push:
-    branches: [main, master, coderabbit/cross-device-compatibility-plan/eff9fe95]
+    branches: [main, master, coderabbit/cross-device-compatibility-plan/eff9fe95, coderabbit/relict-15g77-userspace]
   pull_request:
     branches: [main, master]
   workflow_dispatch:
@@ -50,6 +50,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Check 15G77 loader and cache inventory fixtures
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -O2 tools/relict-dyld-probe.c -o /tmp/relict-map-launchd
+          python3 tools/test-relict-dyld-map.py /tmp/relict-map-launchd
+          python3 tools/test-relict-firmware-preflight.py
       - name: Run guest and crash isolation tests on ARM64 Linux
         run: |
           cargo build --locked --manifest-path relict-shim/Cargo.toml --features fixture --release

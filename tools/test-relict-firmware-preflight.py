@@ -45,9 +45,9 @@ class PreflightTests(unittest.TestCase):
         path.write_bytes(content)
         return path
 
-    def run_preflight(self):
+    def run_preflight(self, *options):
         return subprocess.run(
-            [sys.executable, TOOL, self.root, "--ipsw", self.ipsw],
+            [sys.executable, TOOL, self.root, "--ipsw", self.ipsw, *options],
             capture_output=True, text=True, check=False)
 
     def test_inventory_pass_is_not_boot_or_signing_status(self):
@@ -66,6 +66,30 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("expected iOS 11.4.1 (15G77)", result.stdout)
         self.assertIn("FAIL sbin/launchd: path resolves outside", result.stdout)
+
+    def test_direct_import_index_and_missing_dependencies(self):
+        cache = struct.pack("<16s4I", b"dyld_v1   arm64", 32, 1, 64, 1)
+        cache += struct.pack("<3Q2I", 0x180000000, 128, 0, 5, 5)
+        cache += struct.pack("<3Q2I", 0x180000000, 0, 0, 96, 0)
+        self.put(CACHE, cache + b"/libA\0".ljust(32, b"\0"))
+        image = self.root / "sbin/launchd"
+        main = bytearray(image.read_bytes())
+        struct.pack_into("<II", main, 16, 3, 136)
+        main += struct.pack("<6I8s", 0xc, 32, 24, 0, 0, 0, b"/libA")
+        main += struct.pack("<6I8s", 0x80000018, 32, 24, 0, 0, 0, b"/libB")
+        image.write_bytes(main)
+        result = self.run_preflight("--imports")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("1/2 direct imports indexed", result.stdout)
+        self.assertIn("WEAK outside cache index", result.stdout)
+        image.write_bytes(main.replace(b"/libA", b"/libC"))
+        result = self.run_preflight("--imports")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("FAIL outside cache index", result.stdout)
+        self.put(CACHE, cache[:-8] + struct.pack("<II", 9999, 0))
+        result = self.run_preflight("--imports")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("invalid cache path offset", result.stdout)
 
     def test_cache_file_bounds_are_checked(self):
         header = struct.pack("<16s4I", b"dyld_v1   arm64", 32, 1, 0, 0)
