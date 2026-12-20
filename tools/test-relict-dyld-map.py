@@ -3,7 +3,12 @@
 Pass a host build of tools/relict-dyld-probe.c and optionally a host build of
 tools/test-relict-dyld-permissions.c to inspect actual Linux page protections.
 """
+from contextlib import ExitStack
+import errno
+import fcntl
+import os
 from pathlib import Path
+import runpy
 import struct
 import subprocess
 import sys
@@ -30,6 +35,49 @@ def cache(maximum):
     header = struct.pack("<16s4I", b"dyld_v1   arm64", 32, 1, 0, 0)
     mapping = struct.pack("<3Q2I", 0x180000000, PAGE, 0, maximum, 5)
     return (header + mapping).ljust(PAGE, b"\0")
+
+
+def check_snapshots(probe, paths):
+    provenance = runpy.run_path(str(Path(__file__).with_name("relict-provenance.py")))
+    with ExitStack() as stack:
+        def copy(path, output):
+            return output.write(path.read_bytes())
+
+        fds = [provenance["snapshot"](stack, copy, path) for path in paths]
+        for fd in fds:
+            for change in (lambda: os.pwrite(fd, b"X", 0), lambda: os.ftruncate(fd, 0)):
+                try:
+                    change()
+                except OSError as exc:
+                    if exc.errno != errno.EPERM:
+                        raise
+                else:
+                    raise AssertionError("sealed file was mutable")
+
+        def invoke(descriptors, mode="--map-launchd"):
+            return subprocess.run([probe, "--sealed", mode, *map(str, descriptors)],
+                                  pass_fds=descriptors, capture_output=True, text=True, timeout=10)
+
+        mutable = os.memfd_create("mutable", os.MFD_ALLOW_SEALING)
+        stack.callback(os.close, mutable)
+        os.write(mutable, paths[1].read_bytes())
+        fcntl.fcntl(mutable, fcntl.F_ADD_SEALS, fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK)
+        for i in range(3):
+            bad = fds.copy()
+            bad[i] = mutable
+            result = invoke(bad)
+            if result.returncode != 1 or "immutable snapshot" not in result.stderr:
+                raise AssertionError(result)
+        if invoke(fds, "--launchd").returncode != 2:
+            raise AssertionError("sealed interface accepted execution")
+        original = paths[1].read_bytes()
+        paths[1].write_bytes(b"replaced after verification")
+        result = invoke(fds)
+        paths[1].write_bytes(original)
+        if (result.returncode or "argv[0]=/sbin/launchd" not in result.stdout or
+                "Launchd LC_MAIN entry=0x100001000 (map only)" not in result.stdout):
+            raise AssertionError(result)
+    print("PASS: sealed mappings survive source replacement and reject mutable descriptors")
 
 
 def main():
@@ -100,6 +148,7 @@ def main():
             raise AssertionError(result.stdout)
         if "LC_MAIN entry=0x100001000" not in result.stdout:
             raise AssertionError(result.stdout)
+        check_snapshots(probe, [dylinker, launchd, cache_path])
         for mode, path in (
             ("--map-springboard", "/System/Library/CoreServices/SpringBoard.app/SpringBoard"),
             ("--map-backboardd", "/usr/libexec/backboardd"),

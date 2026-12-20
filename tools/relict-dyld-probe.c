@@ -30,6 +30,7 @@ struct image {
     size_t count;
     uint64_t low, high, entry;
     uintptr_t base, header;
+    bool relative_entry;
     uint64_t linkedit_va, linkedit_bytes;
 };
 static long page;
@@ -249,11 +250,7 @@ static struct image map_macho(const char *path, enum image_role role) {
         if (im.entry % 4 || !exec_contains(im, im.entry, 4) ||
             (im.entry >= im.header && im.entry - im.header < 32ULL + cmds))
             fail("invalid system executable entry address");
-        const char *name = strrchr(path, '/');
-        name = name ? name + 1 : path;
-        printf("%s %s entry=%#" PRIx64 " (map only)\n",
-               !strcmp(name, "launchd") ? "Launchd" : name,
-               relative_entry ? "LC_MAIN" : "LC_UNIXTHREAD", im.entry);
+        im.relative_entry = relative_entry;
     }
     close_image(file);
     return im;
@@ -1256,6 +1253,22 @@ static int probe(struct image dyld, uintptr_t sp, bool trace_reply_port, bool tr
 }
 #endif
 
+// Inherit the verifier's immutable snapshots, never re-open the source
+// tree. Seals establish immutability only; this interface is map-only.
+static char *sealed_path(const char *arg) {
+    char *end, *path;
+    errno = 0;
+    long fd = strtol(arg, &end, 10);
+    if (errno || end == arg || *end || fd < 3 || fd > INT32_MAX)
+        fail("invalid snapshot descriptor");
+    int required = F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL;
+    int seals = fcntl((int)fd, F_GET_SEALS);
+    if (seals < 0 || (seals & required) != required)
+        fail("expected immutable snapshot descriptor");
+    if (asprintf(&path, "/proc/self/fd/%ld", fd) < 0) sysfail("snapshot path");
+    return path;
+}
+
 int main(int argc, char **argv) {
 #ifdef __aarch64__
     if (argc == 2 && !strcmp(argv[1], "--check-filter")) {
@@ -1263,10 +1276,12 @@ int main(int argc, char **argv) {
         return 0;
     }
 #endif
+    bool sealed = argc > 1 && !strcmp(argv[1], "--sealed");
+    if (sealed && argc != 6) return 2;
     bool diagnostic = argc == 5 && !strcmp(argv[3], "--console");
     const struct system_target *target = NULL;
     const char *prefix = diagnostic ? "--" : "--map-";
-    if ((argc == 3 || diagnostic) && !strncmp(argv[2], prefix, strlen(prefix))) {
+    if ((argc == 3 || diagnostic || sealed) && !strncmp(argv[2], prefix, strlen(prefix))) {
         const char *name = argv[2] + strlen(prefix);
         for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); ++i) {
             if (!strcmp(name, targets[i].option)) {
@@ -1287,6 +1302,7 @@ int main(int argc, char **argv) {
     bool trace_thread_pointer = test_denial || (argc == 4 && !strcmp(argv[3], "--thread-pointer"));
     bool fixture_mode = map_only || trace_reply_port || trace_thread_id || trace_thread_pointer;
     if (!system_path && (!fixture_mode || !strncmp(argv[2], "--", 2))) {
+        fprintf(stderr, "usage: %s --sealed --map-TARGET DYLD_FD MAIN_FD CACHE_FD\n", argv[0]);
         fprintf(stderr, "usage: %s PREPARED_ROOT --map-launchd | --map-springboard | --map-backboardd | "
                         "(--launchd|--backboardd|--springboard) --console METADATA | IOS_MAIN_MACHO "
                         "[--map-only|--reply-port|--thread-id|--thread-pointer|--test-csops-denial|--credentials|--region|--cache-stat METADATA|--cache-data METADATA|--console METADATA]\n", argv[0]);
@@ -1295,16 +1311,24 @@ int main(int argc, char **argv) {
     page = sysconf(_SC_PAGESIZE);
     if (page < 4096 || page > DARWIN_PAGE || (page & (page - 1)))
         fail("unsupported host page size");
-    char *dyld_path, *cache_path;
-    if (asprintf(&dyld_path, "%s/usr/lib/dyld", argv[1]) < 0 ||
-        asprintf(&cache_path, "%s/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64", argv[1]) < 0)
-        sysfail("construct firmware paths");
+    char *dyld_path, *cache_path, *main_path = NULL;
+    if (sealed) {
+        dyld_path = sealed_path(argv[3]);
+        main_path = sealed_path(argv[4]);
+        cache_path = sealed_path(argv[5]);
+    } else {
+        if (asprintf(&dyld_path, "%s/usr/lib/dyld", argv[1]) < 0 ||
+            asprintf(&cache_path, "%s/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64", argv[1]) < 0)
+            sysfail("construct firmware paths");
+        if (system_path && asprintf(&main_path, "%s%s", argv[1], system_path) < 0)
+            sysfail("construct system executable path");
+    }
     struct image dyld = map_macho(dyld_path, DYLINKER);
-    char *main_path = NULL;
-    if (system_path && asprintf(&main_path, "%s%s", argv[1], system_path) < 0)
-        sysfail("construct system executable path");
     struct image main = map_macho(system_path ? main_path : argv[2],
                                   system_path ? SYSTEM_MAIN : credentials ? FRESH_FIXTURE : FIXTURE);
+    if (target)
+        printf("%s %s entry=%#" PRIx64 " (map only)\n", target->label,
+               main.relative_entry ? "LC_MAIN" : "LC_UNIXTHREAD", main.entry);
     free(main_path);
     size_t cache_size;
     struct image cache = map_cache(cache_path, &cache_size, private_data);

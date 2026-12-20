@@ -26,7 +26,28 @@ The map-only check validated launchd's LC_MAIN entry at 0x10000e824 inside file-
 
 <!-- /coderabbit-ai-generated:v1 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:7f4f7b1256e2fc7d7fc400df117c0d8e024a0a9d68b3760bee876ac77fd11822 -->
+
+## Verify the source of the mapped bytes
+
+On Linux, use Python 3.10+, libfsapfs.so.1 with libbfio, dmg2img, procfs, about 8 GiB of temporary disk space and room for the 1.1 GB cache in memory. Use a trusted local build of the probe. Supply the original, unmodified System DMG extracted from the IPSW:
+
+```sh
+cc -std=c11 -O2 -Wall -Wextra -Werror tools/relict-dyld-probe.c -o /tmp/relict-map
+python3 -B tools/relict-provenance.py /path/to/048-19711-075.dmg /tmp/relict-map
+```
+
+The verifier requires a live HTTPS range from the fixed Apple CDN restore URL. It pins the first 34,096 bytes (the complete BuildManifest ZIP member) and requires D10AP Erase and Update identities to agree. It checks SHA-384 while making a private DMG copy, converts that copy, and reads System volume 0 without mounting it. No local manifest fallback is accepted.
+
+It seals the extracted file descriptors against writes and resizing before checking the OS version, job definitions, SpringBoard bundle metadata and CodeDirectory hashes. The loader inherits the same sealed dyld, main image and cache descriptors for each map-only check. The seal alone says nothing about who provided the bytes. The existing prepared-root diagnostics do not inherit this verification.
+
+Success establishes transport provenance to Apple's CDN and integrity for this invocation. It does not authenticate an Apple signing ticket, verify every resource listed in CodeResources, establish an XNU process signing blob, or grant execution. The [XNU status operation](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/bsd/kern/kern_proc.c#L1998-L2013) depends on process and enforcement state. No process status is inferred from the manifest.
+
 ## Critical path and exit criteria
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- coderabbit-ai-generated:v1 -->
 
