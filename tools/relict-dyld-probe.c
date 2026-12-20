@@ -328,8 +328,8 @@ static uint32_t allocate_reply_port(struct port_space *ports) {
     return ports->next++;
 }
 
-static struct user_pt_regs capture_trap(pid_t child, struct image dyld, const char *label) {
-    int status = wait_child(child);
+static bool decode_stop(pid_t child, const struct image *dyld, const char *label,
+                        int status, struct user_pt_regs *regs) {
     if (!WIFSTOPPED(status)) {
         fprintf(stderr, "%s trap: child wait status %#x\n", label, status);
         fail("child exited before the expected trap");
@@ -341,18 +341,26 @@ static struct user_pt_regs capture_trap(pid_t child, struct image dyld, const ch
                 label, WSTOPSIG(status), si.si_code, (uint64_t)r.pc);
         if (WSTOPSIG(status) == SIGSEGV || WSTOPSIG(status) == SIGBUS)
             fprintf(stderr, "Fault address: %p\n", si.si_addr);
-        if (exec_contains(dyld, r.pc, 4))
+        if (exec_contains(*dyld, r.pc, 4))
             fprintf(stderr, "dyld+%#" PRIx64 " instruction=%08" PRIx32 "\n",
-                    (uint64_t)(r.pc - dyld.base), u32((const uint8_t *)(uintptr_t)r.pc));
-        fail("child stopped before the expected Darwin syscall");
+                    (uint64_t)(r.pc - dyld->base), u32((const uint8_t *)(uintptr_t)r.pc));
+        return false;
     }
     if (si.si_code != 1 || si.si_arch != AUDIT_ARCH_AARCH64 || r.pc < 4 ||
-        !exec_contains(dyld, r.pc - 4, 4) ||
+        !exec_contains(*dyld, r.pc - 4, 4) ||
         u32((const uint8_t *)(uintptr_t)(r.pc - 4)) != 0xd4001001u)
         fail("syscall stop is not a Darwin SVC in dyld");
     printf("%s trap: x16=%" PRId64 " (%" PRId32 ") x8=%" PRIu64 " dyld+%#" PRIx64 "\n",
            label, (int64_t)r.regs[16], (int32_t)r.regs[16], (uint64_t)r.regs[8],
-           (uint64_t)(r.pc - 4 - dyld.base));
+           (uint64_t)(r.pc - 4 - dyld->base));
+    *regs = r;
+    return true;
+}
+
+static struct user_pt_regs capture_trap(pid_t child, const struct image *dyld, const char *label) {
+    struct user_pt_regs r;
+    if (!decode_stop(child, dyld, label, wait_child(child), &r))
+        fail("child stopped before the expected Darwin syscall");
     return r;
 }
 
@@ -408,7 +416,83 @@ static void describe_next_message(pid_t child, struct user_pt_regs r, uint32_t r
                header[3] == reply_port ? " (allocated reply port)" : "");
 }
 
-static void probe(struct image dyld, uintptr_t sp, bool trace_reply_port, bool trace_thread_id) {
+struct guest_thread {
+    uint64_t tpidrro;
+};
+
+static void set_thread_pointer(struct guest_thread *thread, struct user_pt_regs r) {
+    // XNU platform_syscall() takes the subcode from w3 and the base from x0.
+    // Its current-thread PCB setter reserves the low three bits for a CPU
+    // number. This one-thread probe exposes virtual CPU 0. XNU's setter does
+    // not modify the saved general registers or condition flags.
+    if (r.regs[16] != UINT64_C(0x80000000) || (uint32_t)r.regs[3] != 2)
+        fail("fourth trap is not set cthread self; no reply was written");
+    if (r.regs[0] & 7) fail("unaligned cthread base; no reply was written");
+    thread->tpidrro = r.regs[0];
+}
+
+static bool emulate_thread_pointer_read(struct user_pt_regs *r, uint32_t instruction,
+                                        struct guest_thread thread) {
+    // MRS Xt, TPIDRRO_EL0. Linux's NT_ARM_TLS would instead expose
+    // TPIDR_EL0 to a native 64-bit process, so do not change host TLS.
+    if ((instruction & UINT32_C(0xffffffe0)) != UINT32_C(0xd53bd060)) return false;
+    unsigned dst = instruction & 31;
+    if (dst != 31) r->regs[dst] = thread.tpidrro;
+    r->pc += 4;
+    return true;
+}
+
+static void trace_after_set_cthread(pid_t child, const struct image *dyld,
+                                    struct user_pt_regs r, uint32_t reply_port) {
+    struct guest_thread thread = {0};
+    set_thread_pointer(&thread, r);
+    uintptr_t return_pc = r.pc;
+    if (!exec_contains(*dyld, return_pc, 4) ||
+        u32((const uint8_t *)return_pc) != UINT32_C(0xd65f03c0)) // ret
+        fail("expected the original platform syscall's ret instruction");
+    const uint64_t nzcv = UINT64_C(0xf0000000);
+    uint64_t x0 = r.regs[0], flags = r.pstate & nzcv;
+    // Explicitly write the original state back at the Linux syscall stop:
+    // the platform syscall has no Darwin return-register changes.
+    write_regs(child, &r);
+    if (ptrace(PTRACE_SINGLESTEP, child, 0, 0) < 0) sysfail("resume after setting cthread");
+    siginfo_t si = stopped(child, SIGTRAP);
+    r = read_regs(child);
+    if (si.si_code != TRAP_TRACE || r.pc == return_pc || !exec_contains(*dyld, r.pc, 4) ||
+        r.regs[0] != x0 || (r.pstate & nzcv) != flags)
+        fail("set cthread did not resume with unchanged return registers");
+    printf("PASS: set cthread self recorded guest TPIDRRO_EL0=%#" PRIx64
+           "; dyld returned with unchanged x0 and condition flags\n", thread.tpidrro);
+
+    // Observe at most one more actual guest trap or fault. Single-step so we
+    // can supply Darwin's read-only register value whenever dyld reads it,
+    // without patching firmware text or touching Linux's TLS registers.
+    unsigned reads = 0;
+    for (unsigned step = 0; step < 65536; ++step) {
+        if (!exec_contains(*dyld, r.pc, 4))
+            fail("execution left dyld text before the observation boundary");
+        if (emulate_thread_pointer_read(&r, u32((const uint8_t *)(uintptr_t)r.pc), thread)) {
+            write_regs(child, &r);
+            ++reads;
+            continue;
+        }
+        if (ptrace(PTRACE_SINGLESTEP, child, 0, 0) < 0) sysfail("step to fifth trap");
+        int status = wait_child(child);
+        if (!WIFSTOPPED(status) || WSTOPSIG(status) != SIGTRAP ||
+            stop_info(child).si_code != TRAP_TRACE) {
+            printf("Emulated TPIDRRO_EL0 reads after set cthread: %u\n", reads);
+            if (decode_stop(child, dyld, "Fifth", status, &r))
+                describe_next_message(child, r, reply_port);
+            puts("Stopped at the next dyld event without a reply");
+            return;
+        }
+        r = read_regs(child);
+    }
+    fail("instruction budget exhausted before the next dyld event");
+}
+
+static void probe(struct image dyld, uintptr_t sp, bool trace_reply_port, bool trace_thread_id,
+                  bool trace_thread_pointer) {
     fflush(stdout);
     alarm(20);
     pid_t child = fork();
@@ -426,18 +510,18 @@ static void probe(struct image dyld, uintptr_t sp, bool trace_reply_port, bool t
     r = (struct user_pt_regs){.pc = dyld.entry, .sp = sp, .pstate = r.pstate};
     write_regs(child, &r);
     if (ptrace(PTRACE_CONT, child, 0, 0) < 0) sysfail("enter dyld");
-    r = capture_trap(child, dyld, "First");
+    r = capture_trap(child, &dyld, "First");
     if (!mach_selector(r, -28)) fail("first trap is not task_self_trap; no reply was written");
     reply_and_step(child, dyld, r, TASK_PORT, "task_self_trap", false);
     if (trace_reply_port) {
         if (ptrace(PTRACE_CONT, child, 0, 0) < 0) sysfail("continue to second trap");
-        r = capture_trap(child, dyld, "Second");
+        r = capture_trap(child, &dyld, "Second");
         if (!mach_selector(r, -26)) fail("second trap is not mach_reply_port; no reply was written");
         struct port_space ports = {.next = TASK_PORT + 1};
         uint32_t reply_port = allocate_reply_port(&ports);
         reply_and_step(child, dyld, r, reply_port, "mach_reply_port", false);
         if (ptrace(PTRACE_CONT, child, 0, 0) < 0) sysfail("continue to third trap");
-        r = capture_trap(child, dyld, "Third");
+        r = capture_trap(child, &dyld, "Third");
         describe_next_message(child, r, reply_port);
         if (trace_thread_id) {
             // This child has exactly one guest thread; its ID never changes.
@@ -445,8 +529,11 @@ static void probe(struct image dyld, uintptr_t sp, bool trace_reply_port, bool t
             if (r.regs[16] != 372) fail("third trap is not thread_selfid; no reply was written");
             reply_and_step(child, dyld, r, main_thread_id, "thread_selfid", true);
             if (ptrace(PTRACE_CONT, child, 0, 0) < 0) sysfail("continue to fourth trap");
-            capture_trap(child, dyld, "Fourth");
-            puts("Stopped at fourth trap without a reply");
+            r = capture_trap(child, &dyld, "Fourth");
+            if (trace_thread_pointer)
+                trace_after_set_cthread(child, &dyld, r, reply_port);
+            else
+                puts("Stopped at fourth trap without a reply");
         } else {
             puts("Stopped at third trap without a reply");
         }
@@ -461,8 +548,10 @@ int main(int argc, char **argv) {
     bool map_only = argc == 4 && !strcmp(argv[3], "--map-only");
     bool trace_reply_port = argc == 4 && !strcmp(argv[3], "--reply-port");
     bool trace_thread_id = argc == 4 && !strcmp(argv[3], "--thread-id");
-    if (argc != 3 && !map_only && !trace_reply_port && !trace_thread_id) {
-        fprintf(stderr, "usage: %s PREPARED_ROOT IOS_MAIN_MACHO [--map-only|--reply-port|--thread-id]\n", argv[0]);
+    bool trace_thread_pointer = argc == 4 && !strcmp(argv[3], "--thread-pointer");
+    if (argc != 3 && !map_only && !trace_reply_port && !trace_thread_id && !trace_thread_pointer) {
+        fprintf(stderr, "usage: %s PREPARED_ROOT IOS_MAIN_MACHO "
+                        "[--map-only|--reply-port|--thread-id|--thread-pointer]\n", argv[0]);
         return 2;
     }
     page = sysconf(_SC_PAGESIZE);
@@ -483,7 +572,8 @@ int main(int argc, char **argv) {
            dyld.count, main.count, cache.count, dyld.entry, sp);
     if (map_only) return 0;
 #ifdef __aarch64__
-    probe(dyld, sp, trace_reply_port || trace_thread_id, trace_thread_id);
+    probe(dyld, sp, trace_reply_port || trace_thread_id || trace_thread_pointer,
+          trace_thread_id || trace_thread_pointer, trace_thread_pointer);
 #else
     fail("dyld execution requires Linux AArch64");
 #endif
