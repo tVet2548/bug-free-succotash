@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check saved 15G77 QEMU output through the unanswered csops stop."""
+"""Check saved 15G77 QEMU output through csops or the denial test."""
 
 import argparse
 from pathlib import Path
@@ -33,12 +33,13 @@ EXPECTED = (
 )
 
 
-def check_trace(trace: str) -> None:
+def check_trace(trace: str, denial=False) -> None:
     """Check event order and the stop boundary, not firmware or boot authenticity."""
     lines = trace.splitlines()
     if any(line.startswith("FAIL:") for line in lines):
         raise ValueError("trace reports a failure")
-    starts = [index + 1 for index, line in enumerate(lines) if line == "mode=3"]
+    mode = "mode=4" if denial else "mode=3"
+    starts = [index + 1 for index, line in enumerate(lines) if line == mode]
     if len(starts) > 1:
         raise ValueError("trace contains more than one thread pointer run")
     # The test init runs earlier modes before mode 3. Do not use any of
@@ -48,7 +49,20 @@ def check_trace(trace: str) -> None:
     base = None
     replies = {"task_self_trap resume": " result=0x1", "mach_reply_port resume": " result=0x2",
                "thread_selfid resume": " result=0x1 x1=0x0 carry=0"}
-    for index, (label, pattern) in enumerate(EXPECTED, start):
+    expected = EXPECTED
+    if denial:
+        if not detailed:
+            raise ValueError("denial test requires register evidence")
+        extra = [("denied status", r"csops denied: EPERM x0=1 x1=0 carry=1; no status written")]
+        pending = "Pending step stop at unchanged PC after SIGSYS"
+        if pending in lines[start:]:
+            extra.append(("pending step", pending))
+        extra.extend([
+            ("post-denial reads", r"Emulated TPIDRRO_EL0 reads after set cthread: [0-9]+"),
+            ("issetugid", r"Sixth trap: x16=327 \(327\) x8=[0-9]+ dyld\+0x2ecdc"),
+        ])
+        expected = EXPECTED[:-3] + tuple(extra) + EXPECTED[-3:]
+    for index, (label, pattern) in enumerate(expected, start):
         if detailed and "trap: x16=" in pattern:
             pattern += rf" pc=({ADDRESS})" + "".join(
                 rf" x{i}=(0x[0-9a-f]{{1,16}})" for i in range(8))
@@ -77,18 +91,22 @@ def check_trace(trace: str) -> None:
                 pattern = pattern.replace(ADDRESS, hex(output))
         if index >= len(lines) or re.fullmatch(pattern, lines[index]) is None:
             raise ValueError(f"line {index + 1}: expected {label}")
-    if len(lines) != start + len(EXPECTED):
+    if len(lines) != start + len(expected):
         raise ValueError("unexpected output after guest shutdown")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path, help="saved QEMU serial log or mode 3 block")
+    parser.add_argument("--denial", action="store_true", help="require EPERM then issetugid")
     args = parser.parse_args()
     try:
-        check_trace(args.trace.read_text(encoding="utf-8"))
+        check_trace(args.trace.read_text(encoding="utf-8"), args.denial)
     except (OSError, ValueError) as error:
         parser.exit(1, f"Trace check failed: {error}\n")
+    if args.denial:
+        print("Trace check passed: csops denied; dyld reached issetugid.")
+        return
     print("Trace check passed: 15G77 dyld stopped at an unanswered csops status query.")
 
 

@@ -28,12 +28,12 @@ Relict probe guest wait status: 0
 
 
 class TraceTests(unittest.TestCase):
-    def check(self, trace, exit_code, text):
+    def check(self, trace, exit_code, text, *options):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "probe.log"
             path.write_bytes(trace.encode("utf-8"))
             result = subprocess.run(
-                [sys.executable, TOOL, path], capture_output=True, text=True, check=False)
+                [sys.executable, TOOL, path, *options], capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, exit_code, result.stdout + result.stderr)
         self.assertIn(text, result.stdout + result.stderr)
         if exit_code:
@@ -60,6 +60,16 @@ class TraceTests(unittest.TestCase):
         self.check(trace.replace(" x7=0x0", "", 1), 1, "expected task_self_trap registers")
         self.check(trace.replace("carry=0", "carry=1"), 1, "expected thread_selfid resume")
         self.check(trace.replace("x2=0x4000", "x2=0x5000"), 1, "expected csops status operands")
+
+        sixth = lines[11].replace("Fifth", "Sixth").replace("169", "327").replace("ec28", "ecdc")
+        lines[13:13] = [
+            "csops denied: EPERM x0=1 x1=0 carry=1; no status written",
+            lines[10], sixth,
+        ]
+        denial = "\n".join(lines)
+        self.check(denial, 0, "reached issetugid", "--denial")
+        self.check(denial.replace("carry=1", "carry=0"), 1, "expected denied status", "--denial")
+        self.check(denial.replace("327", "328"), 1, "expected issetugid", "--denial")
 
     def test_rejects_truncated_or_reordered_events(self):
         self.check(TRACE[:TRACE.index("csops operands")], 1, "expected csops status operands")

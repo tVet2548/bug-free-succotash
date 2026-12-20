@@ -173,6 +173,12 @@ const HANDLERS: &[(i32, Handler)] = &[
     (6, |k, a| bsd(k.fds.remove(&a[0]).map(|_| 0).ok_or(EBADF))),
     (20, |_, _| Outcome::BsdOk(1)),
     (73, |k, a| bsd(k.unmap(a))),
+    // No authenticated process record exists yet. Never write a status
+    // word for an untrusted process or grant access to other processes.
+    (169, |_, a| match a[1] {
+        0 => Outcome::BsdError(DARWIN_EPERM),
+        _ => Outcome::BsdError(EINVAL),
+    }),
     (197, |k, a| bsd(k.map(a))),
 ];
 

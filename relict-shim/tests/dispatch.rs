@@ -285,3 +285,21 @@ fn seeded_dispatch_fuzz() {
     }
     assert!(exercised.into_iter().all(|seen| seen));
 }
+
+#[test]
+fn csops_denial_preserves_output_and_sets_carry() {
+    use relict_shim::{Arm64Reply, ARM64_CARRY, DARWIN_EPERM};
+    let mut k = Kernel::default();
+    k.put_guest_bytes(GUEST_BASE, b"test").unwrap();
+    let status = call(&mut k, 169, &[0, 0, GUEST_BASE, 4]);
+    assert_eq!(
+        status.arm64_reply(0),
+        Arm64Reply::Bsd {
+            x0: DARWIN_EPERM.into(),
+            x1: 0,
+            pstate: ARM64_CARRY,
+        }
+    );
+    assert_eq!(call(&mut k, 169, &[0, 999, GUEST_BASE, 4]), BsdError(22));
+    assert_eq!(k.guest_bytes(GUEST_BASE, 4).unwrap(), b"test");
+}

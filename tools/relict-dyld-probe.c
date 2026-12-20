@@ -484,7 +484,10 @@ static bool emulate_thread_pointer_read(struct user_pt_regs *r, uint32_t instruc
 }
 
 static void trace_after_set_cthread(pid_t child, const struct image *dyld,
-                                    struct user_pt_regs r, uint32_t reply_port) {
+                                    struct user_pt_regs r, uint32_t reply_port,
+                                    bool test_denial) {
+    bool denied = false;
+    bool pending_step = false;
     struct guest_thread thread = {0};
     set_thread_pointer(&thread, r);
     uintptr_t return_pc = r.pc;
@@ -517,16 +520,50 @@ static void trace_after_set_cthread(pid_t child, const struct image *dyld,
             ++reads;
             continue;
         }
-        if (ptrace(PTRACE_SINGLESTEP, child, 0, 0) < 0) sysfail("step to fifth trap");
+        if (ptrace(PTRACE_SINGLESTEP, child, 0, 0) < 0) sysfail("step to next trap");
+        uintptr_t previous_pc = r.pc;
         int status = wait_child(child);
+        // A stepped SVC may deliver a pending SIGTRAP after SIGSYS.
+        // Consume at most one, only before the return instruction runs.
+        if (pending_step) {
+            pending_step = false;
+            if (WIFSTOPPED(status) && WSTOPSIG(status) == SIGTRAP &&
+                stop_info(child).si_code == SI_USER) {
+                struct user_pt_regs pending = read_regs(child);
+                // Linux can normalize SSBS (bit 12). Preserve the kernel state.
+                if (pending.pc != previous_pc || ((pending.pstate ^ r.pstate) & ~UINT64_C(0x1000)) ||
+                    pending.sp != r.sp || memcmp(pending.regs, r.regs, sizeof(r.regs)))
+                    fail("unexpected register change during pending syscall step");
+                r = pending;
+                puts("Pending step stop at unchanged PC after SIGSYS");
+                continue;
+            }
+        }
         if (!WIFSTOPPED(status) || WSTOPSIG(status) != SIGTRAP ||
             stop_info(child).si_code != TRAP_TRACE) {
             printf("Emulated TPIDRRO_EL0 reads after set cthread: %u\n", reads);
-            if (decode_stop(child, dyld, "Fifth", status, &r)) {
+            if (decode_stop(child, dyld, denied ? "Sixth" : "Fifth", status, &r)) {
                 if (r.regs[16] == 169)
                     printf("csops operands: pid=%" PRId32 " op=%" PRIu32 " output=%#" PRIx64
                            " size=%" PRIu64 "\n", (int32_t)r.regs[0], (uint32_t)r.regs[1],
                            (uint64_t)r.regs[2], (uint64_t)r.regs[3]);
+                if (test_denial && !denied) {
+                    if (r.regs[16] != 169 || r.regs[0] || r.regs[1] || r.regs[3] != 4)
+                        fail("unexpected status request; no reply written");
+                    // No authenticated process state. Deny the request without
+                    // touching the output pointer or returning any signing flags.
+                    const uint64_t carry = UINT64_C(1) << 29;
+                    r.regs[0] = 1;  // Darwin EPERM
+                    r.regs[1] = 0;
+                    r.pstate |= carry;
+                    write_regs(child, &r);
+                    r = read_regs(child);
+                    if (r.regs[0] != 1 || r.regs[1] || !(r.pstate & carry))
+                        fail("csops denial writeback mismatch");
+                    puts("csops denied: EPERM x0=1 x1=0 carry=1; no status written");
+                    denied = pending_step = true;
+                    continue;
+                }
                 describe_next_message(child, r, reply_port);
             }
             puts("Stopped at the next dyld event without a reply");
@@ -538,7 +575,7 @@ static void trace_after_set_cthread(pid_t child, const struct image *dyld,
 }
 
 static void probe(struct image dyld, uintptr_t sp, bool trace_reply_port, bool trace_thread_id,
-                  bool trace_thread_pointer) {
+                  bool trace_thread_pointer, bool test_denial) {
     fflush(stdout);
     alarm(20);
     pid_t child = fork();
@@ -577,7 +614,7 @@ static void probe(struct image dyld, uintptr_t sp, bool trace_reply_port, bool t
             if (ptrace(PTRACE_CONT, child, 0, 0) < 0) sysfail("continue to fourth trap");
             r = capture_trap(child, &dyld, "Fourth");
             if (trace_thread_pointer)
-                trace_after_set_cthread(child, &dyld, r, reply_port);
+                trace_after_set_cthread(child, &dyld, r, reply_port, test_denial);
             else
                 puts("Stopped at fourth trap without a reply");
         } else {
@@ -595,10 +632,11 @@ int main(int argc, char **argv) {
     bool map_only = argc == 4 && !strcmp(argv[3], "--map-only");
     bool trace_reply_port = argc == 4 && !strcmp(argv[3], "--reply-port");
     bool trace_thread_id = argc == 4 && !strcmp(argv[3], "--thread-id");
-    bool trace_thread_pointer = argc == 4 && !strcmp(argv[3], "--thread-pointer");
+    bool test_denial = argc == 4 && !strcmp(argv[3], "--test-csops-denial");
+    bool trace_thread_pointer = test_denial || (argc == 4 && !strcmp(argv[3], "--thread-pointer"));
     if (argc != 3 && !map_only && !trace_reply_port && !trace_thread_id && !trace_thread_pointer) {
         fprintf(stderr, "usage: %s PREPARED_ROOT --map-launchd | IOS_MAIN_MACHO "
-                        "[--map-only|--reply-port|--thread-id|--thread-pointer]\n", argv[0]);
+                        "[--map-only|--reply-port|--thread-id|--thread-pointer|--test-csops-denial]\n", argv[0]);
         return 2;
     }
     page = sysconf(_SC_PAGESIZE);
@@ -630,7 +668,7 @@ int main(int argc, char **argv) {
     if (map_only) return 0;
 #ifdef __aarch64__
     probe(dyld, sp, trace_reply_port || trace_thread_id || trace_thread_pointer,
-          trace_thread_id || trace_thread_pointer, trace_thread_pointer);
+          trace_thread_id || trace_thread_pointer, trace_thread_pointer, test_denial);
 #else
     fail("dyld execution requires Linux AArch64");
 #endif

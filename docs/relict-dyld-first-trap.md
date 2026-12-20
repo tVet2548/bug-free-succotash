@@ -54,7 +54,19 @@ The `--thread-pointer` trace reached `csops(0, CS_OPS_STATUS, out, 4)` at `dyld+
 
 Run `python3 tools/verify-macho-signature.py /path/to/dyld` for offline inspection. It checks the thin ARM64 image's embedded SHA-256 CodeDirectory and sealed slots. Where the image includes a CMS signature, `--anchors /path/to/trusted.pem` verifies the signature over the CodeDirectory and its certificate chain with OpenSSL against those caller-selected anchors. This is a cryptographic authentication result, not Apple execution policy or a Darwin process flag word.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:32a728a728ec3c96649bf606adcd5100dea8c600fc33f48d7b3cf75cdc6019ea -->
+
 The original 15G77 dyld's 93 code-page hashes and sealed special slots match. Its CodeDirectory has the ad hoc flag and its CMS wrapper is empty. The probe's main Mach-O has no embedded signature, so no authenticated signing result was found for it either. The trace stops at `csops` without writing to the guest output buffer. Trust-cache validation and third-party execution policy are separate questions.
+
+## Denied status diagnostic
+
+On Linux ARM64 use `--test-csops-denial` with the unsigned entry probe instead of `--thread-pointer`. Relict denies status with Darwin EPERM and carry set, leaving the output untouched. This is a local denial policy, not an authenticated process record. [Apple dyld 551](https://github.com/apple-oss-distributions/dyld/blob/ca18cbd50ff50b10eb6e87bb74885ffddcfdb80c/src/dyld.cpp#L4669-L4696) keeps signature checking required on query failure. The diagnostic never grants platform flags.
+
+QEMU with the original 15G77 dyld reached [issetugid (327)](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/bsd/kern/syscalls.master) at dyld+0x2ecdc after denial. Stop before answering: the next requirement is per-process credential history. Check the isolated run or the mode=4 serial block with `python3 tools/check-relict-dyld-trace.py --denial TRACE`. This does not execute launchd.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
