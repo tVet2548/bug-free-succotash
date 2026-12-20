@@ -1,6 +1,7 @@
 """Host-only regression for mapping permissions; no guest instructions run.
 
-Pass the path of a host build of tools/relict-dyld-probe.c.
+Pass a host build of tools/relict-dyld-probe.c and optionally a host build of
+tools/test-relict-dyld-permissions.c to inspect actual Linux page protections.
 """
 from pathlib import Path
 import struct
@@ -119,6 +120,13 @@ def main():
         if result.returncode != 1 or "unsupported thin ARM64" not in result.stderr:
             raise AssertionError(result)
         print("PASS: launchd stack identity and wrong image rejection")
+
+        if len(sys.argv) > 2:
+            permissions = Path(sys.argv[2]).resolve(strict=True)
+            launchd.write_bytes(macho(2, base, 5, lc_main(0x1000)))
+            struct.pack_into("<Q", raw, PAGE, 0)
+            cache_path.write_bytes(raw)
+            subprocess.run([permissions, launchd, dylinker, cache_path], check=True, timeout=10)
 
 
 if __name__ == "__main__":

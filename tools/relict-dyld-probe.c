@@ -210,8 +210,11 @@ static struct image map_macho(const char *path, enum image_role role) {
         uint8_t *p = (uint8_t *)(im.base + (s.va - im.low));
         if (mprotect(p, s.size, PROT_READ | PROT_WRITE) < 0) sysfail("stage segment");
         memcpy(p, file.data + s.off, s.bytes);
-        if (s.prot & PROT_EXEC) __builtin___clear_cache((char *)p, (char *)p + s.bytes);
-        if (mprotect(p, s.size, s.prot) < 0) sysfail("protect Mach-O segment");
+        // Keep launchd non-executable while its process identity is unverified.
+        // The declared protections still describe where its entry should be.
+        int prot = role == LAUNCHD ? s.prot & ~PROT_EXEC : s.prot;
+        if (prot & PROT_EXEC) __builtin___clear_cache((char *)p, (char *)p + s.bytes);
+        if (mprotect(p, s.size, prot) < 0) sysfail("protect Mach-O segment");
         if (!s.off && s.bytes >= 32u + (uint64_t)cmds && (s.prot & PROT_READ)) {
             if (im.header) fail("ambiguous Mach-O header mapping");
             im.header = (uintptr_t)p;
@@ -305,7 +308,6 @@ static struct image map_cache(const char *path, size_t *size, bool private_data)
         if (private_data) {
             static const int expected[] = {PROT_READ | PROT_EXEC, PROT_READ | PROT_WRITE, PROT_READ};
             if (im.count != 3 || s.prot != expected[i]) fail("unexpected cache layout");
-            if (i == 0) prot |= PROT_EXEC;
             if (i == 1) prot |= PROT_WRITE;
         }
         if (mmap((void *)(uintptr_t)s.va, s.size, prot,
@@ -325,7 +327,7 @@ struct trace_options {
     bool denial, credentials, region, diagnostic;
     uintptr_t stack_low, stack_high;
     uint64_t cache_base, cache_end;
-    const struct image *cache;
+    const struct image *cache, *launchd;
 };
 
 static uintptr_t build_stack(uintptr_t header, const char *path, struct trace_options *opts) {
@@ -426,13 +428,8 @@ static uint32_t allocate_port(struct port_space *ports) {
     return ports->next++;
 }
 
-static bool exec_contains_guest(const struct image *dyld, const struct image *cache,
-                                uintptr_t pc, size_t n) {
-    return exec_contains(*dyld, pc, n) || (cache && exec_contains(*cache, pc, n));
-}
-
-static bool decode_stop(pid_t child, const struct image *dyld, const struct image *cache,
-                        const char *label, int status, struct user_pt_regs *regs) {
+static bool decode_stop(pid_t child, const struct image *dyld, const char *label,
+                        int status, struct user_pt_regs *regs) {
     if (!WIFSTOPPED(status)) {
         fprintf(stderr, "%s trap: child wait status %#x\n", label, status);
         fail("child exited before the expected trap");
@@ -447,22 +444,15 @@ static bool decode_stop(pid_t child, const struct image *dyld, const struct imag
         if (exec_contains(*dyld, r.pc, 4))
             fprintf(stderr, "dyld+%#" PRIx64 " instruction=%08" PRIx32 "\n",
                     (uint64_t)(r.pc - dyld->base), u32((const uint8_t *)(uintptr_t)r.pc));
-        else if (cache && exec_contains(*cache, r.pc, 4))
-            fprintf(stderr, "cache+%#" PRIx64 " instruction=%08" PRIx32 "\n",
-                    (uint64_t)(r.pc - cache->base), u32((const uint8_t *)(uintptr_t)r.pc));
         return false;
     }
-    bool in_dyld = r.pc >= 4 && exec_contains(*dyld, r.pc - 4, 4);
-    bool in_cache = r.pc >= 4 && cache && exec_contains(*cache, r.pc - 4, 4);
     if (si.si_code != 1 || si.si_arch != AUDIT_ARCH_AARCH64 || r.pc < 4 ||
-        (!in_dyld && !in_cache) ||
+        !exec_contains(*dyld, r.pc - 4, 4) ||
         u32((const uint8_t *)(uintptr_t)(r.pc - 4)) != 0xd4001001u)
-        fail("syscall stop is not a Darwin SVC in dyld or shared cache");
-    const char *where = in_dyld ? "dyld" : "cache";
-    uint64_t offset = (uint64_t)(r.pc - 4 - (in_dyld ? dyld->base : cache->base));
-    printf("%s trap: x16=%" PRId64 " (%" PRId32 ") x8=%" PRIu64 " %s+%#" PRIx64,
+        fail("syscall stop is not a Darwin SVC in dyld");
+    printf("%s trap: x16=%" PRId64 " (%" PRId32 ") x8=%" PRIu64 " dyld+%#" PRIx64,
            label, (int64_t)r.regs[16], (int32_t)r.regs[16], (uint64_t)r.regs[8],
-           where, offset);
+           (uint64_t)(r.pc - 4 - dyld->base));
     printf(" pc=%#" PRIx64, (uint64_t)(r.pc - 4));
     for (unsigned i = 0; i < 8; ++i)
         printf(" x%u=0x%" PRIx64, i, (uint64_t)r.regs[i]);
@@ -471,10 +461,9 @@ static bool decode_stop(pid_t child, const struct image *dyld, const struct imag
     return true;
 }
 
-static struct user_pt_regs capture_trap(pid_t child, const struct image *dyld,
-                                        const struct image *cache, const char *label) {
+static struct user_pt_regs capture_trap(pid_t child, const struct image *dyld, const char *label) {
     struct user_pt_regs r;
-    if (!decode_stop(child, dyld, cache, label, wait_child(child), &r))
+    if (!decode_stop(child, dyld, label, wait_child(child), &r))
         fail("child stopped before the expected Darwin syscall");
     return r;
 }
@@ -483,11 +472,10 @@ static bool mach_selector(struct user_pt_regs r, int32_t selector) {
     return r.regs[16] == (uint64_t)(int64_t)selector || r.regs[16] == (uint32_t)selector;
 }
 
-static void reply_and_step(pid_t child, struct image dyld, const struct image *cache,
-                           struct user_pt_regs r, uint64_t value, const char *trap_name,
-                           bool bsd) {
+static void reply_and_step(pid_t child, struct image dyld, struct user_pt_regs r,
+                           uint64_t value, const char *trap_name, bool bsd) {
     uintptr_t resumed_at = r.pc;
-    if (!exec_contains_guest(&dyld, cache, resumed_at, 4) ||
+    if (!exec_contains(dyld, resumed_at, 4) ||
         (u32((const uint8_t *)resumed_at) & 0xffe0001fu) == 0xd4000001u)
         fail("cannot prove resume without taking another SVC");
     // XNU's arm64 _SYSCALL_RET_UINT64_T path writes x0, zeros x1,
@@ -506,9 +494,8 @@ static void reply_and_step(pid_t child, struct image dyld, const struct image *c
     if (ptrace(PTRACE_SINGLESTEP, child, 0, 0) < 0) sysfail("resume one guest instruction");
     siginfo_t si = stopped(child, SIGTRAP);
     r = read_regs(child);
-    if (si.si_code != TRAP_TRACE || r.pc == resumed_at ||
-        !exec_contains_guest(&dyld, cache, r.pc, 4))
-        fail("resume did not produce a single-step stop in dyld or shared cache text");
+    if (si.si_code != TRAP_TRACE || r.pc == resumed_at || !exec_contains(dyld, r.pc, 4))
+        fail("dyld resume did not produce a single-step stop in its text");
     printf("PASS: %s returned guest %s %" PRIu64 "; dyld executed its next instruction",
            trap_name, bsd ? "thread ID" : "port", value);
     printf(" result=0x%" PRIx64, (uint64_t)returned.regs[0]);
@@ -659,13 +646,12 @@ static bool cache_stat(pid_t child, const struct trace_options *opts,
 // PTRACE_SINGLESTEP loses the exclusive reservation before STXR. Let the
 // guest CPU run the observed LDAXR/CBNZ/STXR/CBNZ loop as one unit. Stop
 // at either exit without changing the guest instructions or the lock.
-static bool run_bounded_sequence(pid_t child, struct image dyld, const struct image *cache,
-                                 struct user_pt_regs *r) {
+static bool run_bounded_sequence(pid_t child, struct image dyld, struct user_pt_regs *r) {
     static const uint32_t sequence[] = {0x885ffc09, 0x35000089, 0x88097c08, 0x35ffffa9};
     static const uint32_t sequence64[] = {0xc85fff49, 0xb5000089, 0xc809ff48, 0x35ffffa9};
     static const uint32_t release[] = {0x885f7c01, 0x8809fc1f, 0x35ffffc9};
     uintptr_t pc = r->pc;
-    if (!exec_contains_guest(&dyld, cache, pc, sizeof(sequence) + 8)) return false;
+    if (!exec_contains(dyld, pc, sizeof(sequence) + 8)) return false;
     // 15G77 dyld+0xf130: a linear table search. The mismatch edge jumps
     // directly to the increment and unsigned bounds check at +0x98. Execute
     // only these two exact blocks, stopping before match handling or fallthrough.
@@ -697,16 +683,11 @@ static bool run_bounded_sequence(pid_t child, struct image dyld, const struct im
         fail("unexpected sequence stop");
     state.dbg_regs[0].ctrl = state.dbg_regs[1].ctrl = 0;
     if (ptrace(PTRACE_SETREGSET, child, NT_ARM_HW_BREAK, &io)) sysfail("clear sequence stops");
-    if (!scan) {
-        bool in_dyld = exec_contains(dyld, r->pc, 4);
-        printf("Guest lock exit %s+%#" PRIx64 "\n",
-               in_dyld ? "dyld" : "cache",
-               (uint64_t)(r->pc - (in_dyld ? dyld.base : cache->base)));
-    }
+    if (!scan) printf("Guest lock exit dyld+%#" PRIx64 "\n", (uint64_t)(r->pc - dyld.base));
     return true;
 }
 
-static void trace_after_set_cthread(pid_t child, const struct image *dyld,
+static bool trace_after_set_cthread(pid_t child, const struct image *dyld,
                                     struct user_pt_regs r, uint32_t reply_port, struct port_space *ports,
                                     const struct trace_options *opts) {
     bool queried_region = false;
@@ -718,7 +699,7 @@ static void trace_after_set_cthread(pid_t child, const struct image *dyld,
     struct guest_thread thread = {0};
     set_thread_pointer(&thread, r);
     uintptr_t return_pc = r.pc;
-    if (!exec_contains_guest(dyld, opts->cache, return_pc, 4) ||
+    if (!exec_contains(*dyld, return_pc, 4) ||
         u32((const uint8_t *)return_pc) != UINT32_C(0xd65f03c0)) // ret
         fail("expected the original platform syscall's ret instruction");
     const uint64_t nzcv = UINT64_C(0xf0000000);
@@ -730,7 +711,7 @@ static void trace_after_set_cthread(pid_t child, const struct image *dyld,
     siginfo_t si = stopped(child, SIGTRAP);
     r = read_regs(child);
     if (si.si_code != TRAP_TRACE || r.pc == return_pc ||
-        !exec_contains_guest(dyld, opts->cache, r.pc, 4) ||
+        !exec_contains(*dyld, r.pc, 4) ||
         r.regs[0] != x0 || (r.pstate & nzcv) != flags)
         fail("set cthread did not resume with unchanged return registers");
     printf("PASS: set cthread self recorded guest TPIDRRO_EL0=%#" PRIx64
@@ -740,26 +721,37 @@ static void trace_after_set_cthread(pid_t child, const struct image *dyld,
     // can supply Darwin's read-only register value whenever dyld reads it,
     // without patching firmware text or touching Linux's TLS registers.
     unsigned reads = 0;
-    bool entered_cache = false;
     const unsigned budget = opts->diagnostic ? 196608 : 65536;
-    for (unsigned step = 0; step < budget; ++step) {
-        bool in_dyld = exec_contains(*dyld, r.pc, 4);
-        bool in_cache = opts->cache && exec_contains(*opts->cache, r.pc, 4);
-        if (!in_dyld && !in_cache)
-            fail("execution left dyld/cache text before the observation boundary");
-        if (opts->diagnostic && !entered_cache && !(r.pc & 3) && in_cache) {
-            entered_cache = true;
-            printf("Entered shared cache __TEXT: pc=%#" PRIx64 " offset=%#" PRIx64
-                   " lr=%#" PRIx64 "\n",
-                   (uint64_t)r.pc, (uint64_t)(r.pc - opts->cache_base),
-                   (uint64_t)r.regs[30]);
+    for (unsigned step = 0; ; ++step) {
+        // Record the CPU's selected target without resuming the tracee there.
+        // Neither mapping is executable until firmware trust is established.
+        if (opts->diagnostic && !(r.pc & 3)) {
+            const char *boundary = NULL;
+            const struct image *image = opts->cache;
+            if (exec_contains(*image, r.pc, 4)) {
+                boundary = "Cache";
+            } else if (opts->launchd && exec_contains(*opts->launchd, r.pc, 4)) {
+                image = opts->launchd;
+                boundary = "Launchd";
+            }
+            if (boundary) {
+                printf("%s boundary: pc=%#" PRIx64 " offset=%#" PRIx64
+                       " lr=%#" PRIx64 " (stopped before execution)\n",
+                       boundary, (uint64_t)r.pc, (uint64_t)(r.pc - image->base),
+                       (uint64_t)r.regs[30]);
+                return true;
+            }
+        }
+        if (step == budget) break;
+        if (!exec_contains(*dyld, r.pc, 4)) {
+            fprintf(stderr, "Unexpected guest PC=%#" PRIx64 " lr=%#" PRIx64 "\n",
+                    (uint64_t)r.pc, (uint64_t)r.regs[30]);
+            fail("execution left dyld text before the observation boundary");
         }
         if (opts->diagnostic && step && step % 32768 == 0)
-            printf("Trace step=%u %s+%#" PRIx64 " x0=%#" PRIx64 " x1=%#" PRIx64 "\n",
-                   step, in_dyld ? "dyld" : "cache",
-                   (uint64_t)(r.pc - (in_dyld ? dyld->base : opts->cache_base)),
-                   (uint64_t)r.regs[0], (uint64_t)r.regs[1]);
-        if (opts->diagnostic && run_bounded_sequence(child, *dyld, opts->cache, &r)) continue;
+            printf("Trace step=%u dyld+%#" PRIx64 " x0=%#" PRIx64 " x1=%#" PRIx64 "\n",
+                   step, (uint64_t)(r.pc - dyld->base), (uint64_t)r.regs[0], (uint64_t)r.regs[1]);
+        if (opts->diagnostic && run_bounded_sequence(child, *dyld, &r)) continue;
         if (emulate_thread_pointer_read(&r, u32((const uint8_t *)(uintptr_t)r.pc), thread)) {
             write_regs(child, &r);
             ++reads;
@@ -787,7 +779,7 @@ static void trace_after_set_cthread(pid_t child, const struct image *dyld,
         if (!WIFSTOPPED(status) || WSTOPSIG(status) != SIGTRAP ||
             stop_info(child).si_code != TRAP_TRACE) {
             printf("Emulated TPIDRRO_EL0 reads after set cthread: %u\n", reads);
-            if (decode_stop(child, dyld, opts->cache, writes ? "After stderr" : thread.port ? "After thread self" : queried_region ? "After region path" : pid_queries ? "After getpid" : clocks ? "After time" : labels[event + stats], status, &r)) {
+            if (decode_stop(child, dyld, writes ? "After stderr" : thread.port ? "After thread self" : queried_region ? "After region path" : pid_queries ? "After getpid" : clocks ? "After time" : labels[event + stats], status, &r)) {
                 if (r.regs[16] == 169)
                     printf("csops operands: pid=%" PRId32 " op=%" PRIu32 " output=%#" PRIx64
                            " size=%" PRIu64 "\n", (int32_t)r.regs[0], (uint32_t)r.regs[1],
@@ -969,11 +961,13 @@ static void trace_after_set_cthread(pid_t child, const struct image *dyld,
                        (int64_t)r.regs[16], trap_num, (uint64_t)(r.pc - 4));
             }
             puts("Stopped at the next guest event without a reply");
-            return;
+            return true;
         }
         r = read_regs(child);
     }
-    fail("instruction budget exhausted before the next dyld event");
+    fprintf(stderr, "Trace limit: steps=%u pc=%#" PRIx64 " lr=%#" PRIx64 "\n",
+            budget, (uint64_t)r.pc, (uint64_t)r.regs[30]);
+    return false;
 }
 
 static pid_t filtered_child(void) {
@@ -1030,48 +1024,57 @@ static void check_filter(void) {
     puts("PASS: SIGSYS intercepted Darwin and Linux SVC in separate mappings");
 }
 
-static void probe(struct image dyld, uintptr_t sp, bool trace_reply_port, bool trace_thread_id,
+static int probe(struct image dyld, uintptr_t sp, bool trace_reply_port, bool trace_thread_id,
                   bool trace_thread_pointer, const struct trace_options *opts) {
     fflush(stdout);
     alarm(opts->diagnostic ? 150 : 20);
     pid_t child = filtered_child();
+    bool observed = true;
     struct user_pt_regs r = read_regs(child);
     // Preserve only the host's user-mode PSTATE. Darwin gets a clean register
     // file and the exact entry stack, with neither a host return address nor TLS register.
     r = (struct user_pt_regs){.pc = dyld.entry, .sp = sp, .pstate = r.pstate};
     write_regs(child, &r);
     if (ptrace(PTRACE_CONT, child, 0, 0) < 0) sysfail("enter dyld");
-    r = capture_trap(child, &dyld, opts->cache, "First");
+    r = capture_trap(child, &dyld, "First");
     if (!mach_selector(r, -28)) fail("first trap is not task_self_trap; no reply was written");
-    reply_and_step(child, dyld, opts->cache, r, TASK_PORT, "task_self_trap", false);
+    reply_and_step(child, dyld, r, TASK_PORT, "task_self_trap", false);
     if (trace_reply_port) {
         if (ptrace(PTRACE_CONT, child, 0, 0) < 0) sysfail("continue to second trap");
-        r = capture_trap(child, &dyld, opts->cache, "Second");
+        r = capture_trap(child, &dyld, "Second");
         if (!mach_selector(r, -26)) fail("second trap is not mach_reply_port; no reply was written");
         struct port_space ports = {.next = TASK_PORT + 1};
         uint32_t reply_port = allocate_port(&ports);
-        reply_and_step(child, dyld, opts->cache, r, reply_port, "mach_reply_port", false);
+        reply_and_step(child, dyld, r, reply_port, "mach_reply_port", false);
         if (ptrace(PTRACE_CONT, child, 0, 0) < 0) sysfail("continue to third trap");
-        r = capture_trap(child, &dyld, opts->cache, "Third");
+        r = capture_trap(child, &dyld, "Third");
         describe_next_message(child, r, reply_port);
         if (trace_thread_id) {
             // This child has exactly one guest thread; its ID never changes.
             const uint64_t main_thread_id = 1;
             if (r.regs[16] != 372) fail("third trap is not thread_selfid; no reply was written");
-            reply_and_step(child, dyld, opts->cache, r, main_thread_id, "thread_selfid", true);
+            reply_and_step(child, dyld, r, main_thread_id, "thread_selfid", true);
             if (ptrace(PTRACE_CONT, child, 0, 0) < 0) sysfail("continue to fourth trap");
-            r = capture_trap(child, &dyld, opts->cache, "Fourth");
+            r = capture_trap(child, &dyld, "Fourth");
             if (trace_thread_pointer)
-                trace_after_set_cthread(child, &dyld, r, reply_port, &ports, opts);
+                observed = trace_after_set_cthread(child, &dyld, r, reply_port, &ports, opts);
             else
                 puts("Stopped at fourth trap without a reply");
         } else {
             puts("Stopped at third trap without a reply");
         }
     }
-    kill(child, SIGKILL);
-    wait_child(child);
+    if (kill(child, SIGKILL)) sysfail("terminate traced child");
+    int status = wait_child(child);
+    if (!WIFSIGNALED(status) || WTERMSIG(status) != SIGKILL)
+        fail("unexpected traced child status during cleanup");
     alarm(0);
+    printf("Traced child wait status: %#x (supervisor stopped the child)\n", status);
+    if (!observed) {
+        fflush(stdout);
+        fail("instruction budget exhausted before the next dyld event");
+    }
+    return 0;
 }
 #endif
 
@@ -1120,7 +1123,8 @@ int main(int argc, char **argv) {
     free(cache_path);
     struct trace_options opts = {
         .diagnostic = diagnostic, .denial = test_denial, .credentials = credentials,
-        .region = region, .cache_base = cache.base, .cache_end = cache.high, .cache = &cache
+        .region = region, .cache_base = cache.base, .cache_end = cache.high, .cache = &cache,
+        .launchd = launchd ? &main : NULL
     };
     struct cache_record records[CACHE_FILES];
     if (trace_stat) {
@@ -1148,13 +1152,13 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (launchd_console) {
-        printf("Entering /sbin/launchd via dyld with console diagnostics (entry=%#" PRIx64 ")\n",
+        printf("Entering dyld for a mapped /sbin/launchd (launchd entry=%#" PRIx64 ")\n",
                main.entry);
     }
     if (map_only) return 0;
 #ifdef __aarch64__
-    probe(dyld, sp, trace_reply_port || trace_thread_id || trace_thread_pointer,
-          trace_thread_id || trace_thread_pointer, trace_thread_pointer, &opts);
+    return probe(dyld, sp, trace_reply_port || trace_thread_id || trace_thread_pointer,
+                 trace_thread_id || trace_thread_pointer, trace_thread_pointer, &opts);
 #else
     fail("dyld execution requires Linux AArch64");
 #endif
