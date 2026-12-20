@@ -19,6 +19,7 @@ pub(crate) enum Error {
     Full,
     TooLarge,
     InvalidReply,
+    NotPending,
 }
 
 /// Opaque, single-use authority to enqueue a reply.
@@ -31,10 +32,15 @@ pub(crate) struct ReplyToken {
     request: Arc<()>,
 }
 
+/// Only the submitting client receives this handle. Dropping it leaves the
+/// request active. The shared identity cannot alias another session's work.
+#[derive(Debug)]
+pub(crate) struct Cancellation(Arc<()>);
+
 pub(crate) struct Session {
     identity: Arc<()>,
     closed_by: Option<Task>,
-    requests: VecDeque<Vec<u8>>,
+    requests: VecDeque<(Arc<()>, Vec<u8>)>,
     received: Vec<Arc<()>>,
     replies: VecDeque<Vec<u8>>,
 }
@@ -67,21 +73,46 @@ impl Session {
     }
 
     pub(crate) fn client_send(&mut self, message: &[u8]) -> Result<(), Error> {
+        self.client_submit(message).map(drop)
+    }
+
+    pub(crate) fn client_submit(&mut self, message: &[u8]) -> Result<Cancellation, Error> {
         self.ensure_open()?;
         Self::ensure_size(message)?;
         if self.requests.len() + self.received.len() + self.replies.len() >= MAX_OUTSTANDING {
             return Err(Error::Full);
         }
-        self.requests.push_back(message.to_vec());
+        let request = Arc::new(());
+        self.requests.push_back((Arc::clone(&request), message.to_vec()));
+        Ok(Cancellation(request))
+    }
+
+    /// Withdraw queued work or revoke an outstanding reply. Cancellation
+    /// cannot undo server work or discard an already committed reply.
+    pub(crate) fn client_cancel(&mut self, handle: &Cancellation) -> Result<(), Error> {
+        self.ensure_open()?;
+        if let Some(index) = self
+            .requests
+            .iter()
+            .position(|(request, _)| Arc::ptr_eq(request, &handle.0))
+        {
+            self.requests.remove(index);
+            return Ok(());
+        }
+        let index = self
+            .received
+            .iter()
+            .position(|request| Arc::ptr_eq(request, &handle.0))
+            .ok_or(Error::NotPending)?;
+        self.received.swap_remove(index);
         Ok(())
     }
 
     pub(crate) fn server_receive(&mut self) -> Result<Option<(Vec<u8>, ReplyToken)>, Error> {
         self.ensure_open()?;
-        let Some(message) = self.requests.pop_front() else {
+        let Some((request, message)) = self.requests.pop_front() else {
             return Ok(None);
         };
-        let request = Arc::new(());
         self.received.push(Arc::clone(&request));
         Ok(Some((
             message,

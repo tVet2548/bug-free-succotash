@@ -90,7 +90,7 @@ struct reply relict_complete_trap(int32_t n, uint64_t a0, uint64_t a1, uint64_t 
         puts("PASS: ENOSYS continued; EFAULT; write and exit");
         exit((int)reply.value);
     }
-    if (reply.action > 1) {
+    if (reply.action > 1 && !(n < 0 && reply.action == 4)) {
         fputs("FAIL: shim rejected fixture state\n", stderr);
         exit(1);
     }

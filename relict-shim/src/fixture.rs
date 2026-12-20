@@ -8,7 +8,7 @@ static KERNEL: OnceLock<Mutex<Kernel>> = OnceLock::new();
 #[repr(C)]
 pub struct Reply {
     value: u64,
-    action: u64, // 0 success, 1 carry/error, 2 exit, 3 adapter failure
+    action: u64, // 0 success, 1 carry/error, 2 exit, 3 adapter failure, 4 Mach
 }
 
 #[unsafe(no_mangle)]
@@ -53,6 +53,10 @@ pub extern "C" fn relict_fixture_dispatch(number: i32, a0: u64, a1: u64, a2: u64
                 action: 2,
             }
         }
+        (Outcome::Mach(_) | Outcome::AbsoluteTime(_), Arm64Reply::Mach { x0 }) => Reply {
+            value: x0,
+            action: 4,
+        },
         (_, Arm64Reply::Bsd { x0, pstate, .. }) => Reply {
             value: x0,
             action: u64::from(pstate != 0),

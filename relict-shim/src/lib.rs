@@ -31,6 +31,7 @@ pub enum Outcome {
     BsdOk(u64),
     BsdError(u32),
     Mach(u32),
+    AbsoluteTime(u64),
     Exit(u8),
     Unsupported(i32),
     Exited,
@@ -74,6 +75,7 @@ impl Outcome {
         match self {
             Self::BsdOk(value) => bsd(value, false),
             Self::BsdError(errno) => bsd(u64::from(errno), true),
+            Self::AbsoluteTime(ticks) => Arm64Reply::Mach { x0: ticks },
             Self::Mach(value) => Arm64Reply::Mach {
                 x0: u64::from(value),
             },
@@ -227,6 +229,15 @@ const HANDLERS: &[(i32, Handler)] = &[
         // mach_port_name_t is a 32-bit word even on ARM64.
         Outcome::Mach(k.ports.deallocate_thread_send(a[0] as u32, a[1] as u32))
     }),
+    // XNU 4570 arm64/sleh.c: -3 returns a full-width counter in x0.
+    (-3, |_, _| {
+        use std::sync::OnceLock;
+        use std::time::Instant;
+        // One monotonic epoch shared by all fixture tasks in this supervisor.
+        static EPOCH: OnceLock<Instant> = OnceLock::new();
+        let elapsed = EPOCH.get_or_init(Instant::now).elapsed();
+        Outcome::AbsoluteTime(d10_ticks(elapsed))
+    }),
     (1, |k, a| {
         k.exited = true;
         Outcome::Exit(a[0] as u8)
@@ -251,6 +262,22 @@ const HANDLERS: &[(i32, Handler)] = &[
     // BSD thread_selfid returns the sole fixture thread's ID, not a port.
     (372, |_, _| Outcome::BsdOk(FIXTURE_THREAD_ID)),
 ];
+
+fn d10_ticks(elapsed: std::time::Duration) -> u64 {
+    // 24 MHz, rounded down once. Widen before multiplying.
+    (elapsed.as_nanos() * 24 / 1000) as u64
+}
+
+#[test]
+fn absolute_time_keeps_all_counter_bits() {
+    use std::time::Duration;
+    let ticks = d10_ticks(Duration::new(200, 125));
+    assert_eq!(ticks, 4_800_000_003);
+    assert_eq!(
+        Outcome::AbsoluteTime(ticks).arm64_reply(ARM64_CARRY),
+        Arm64Reply::Mach { x0: ticks }
+    );
+}
 
 fn bsd(result: Result<u64, u32>) -> Outcome {
     match result {

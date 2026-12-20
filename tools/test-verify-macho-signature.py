@@ -11,6 +11,44 @@ TOOL = Path(__file__).with_name("verify-macho-signature.py")
 
 
 class SignatureTests(unittest.TestCase):
+    def test_embedded_info_plist(self):
+        plist = b"<plist><dict/></plist>\0"
+        base = 0x100000000
+
+        def check(expected, *, copies=1, parent=b"__TEXT", flags=0, start=512,
+                  address=base + 512, sealed=plist):
+            # Recompute the page seal each time to exercise the independent slot check.
+            section = struct.pack("<16s16sQQ8I", b"__info_plist", parent, address,
+                                  len(plist), start, 0, 0, 0, flags, 0, 0, 0)
+            segment = struct.pack("<II16s4Q4I", 0x19, 72 + copies * 80, b"__TEXT",
+                                  base, 4096, 0, 4096, 5, 5, copies, 0) + section * copies
+            page = bytearray(4096)
+            struct.pack_into("<8I", page, 0, 0xFEEDFACF, 0x0100000C, 0, 2,
+                             2, len(segment) + 16, 0, 0)
+            page[32:32 + len(segment)] = segment
+            struct.pack_into("<4I", page, 32 + len(segment), 0x1D, 16, 4096, 132)
+            page[512:512 + len(plist)] = plist
+            cd = (struct.pack(">9I4B", 0xFADE0C02, 112, 0x20001, 2, 80, 44, 1, 1,
+                              4096, 32, 2, 0, 12) + bytes(4) + b"app\0"
+                  + hashlib.sha256(sealed).digest() + hashlib.sha256(page).digest())
+            with tempfile.TemporaryDirectory() as name:
+                path = Path(name) / "image"
+                path.write_bytes(page + struct.pack(">5I", 0xFADE0CC0, 132, 1, 0, 20) + cd)
+                result = subprocess.run([sys.executable, str(TOOL), str(path)],
+                                        text=True, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(expected, result.stderr)
+            self.assertNotIn("CMS authentication:", result.stdout)
+            return result.stdout
+
+        self.assertIn("CodeDirectory integrity: 1 SHA-256", check("no embedded CMS signature"))
+        check("special slot 1 hash mismatch", sealed=plist[:-1])
+        check("missing data for sealed special slot 1", copies=0)
+        check("duplicate Info.plist", copies=2)
+        for invalid in (dict(parent=b"__DATA"), dict(flags=1), dict(address=base),
+                        dict(start=4095, address=base + 4095)):
+            check("invalid file-backed Info.plist", **invalid)
+
     def test_integrity_and_explicit_cms_trust_are_separate(self):
         with tempfile.TemporaryDirectory() as name:
             tmp = Path(name)

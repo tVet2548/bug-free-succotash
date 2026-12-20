@@ -134,3 +134,49 @@ fn closing_either_peer_ends_the_session_with_traffic_in_every_state() {
         assert_eq!(session.client_receive(), Err(Error::Closed));
     }
 }
+
+#[test]
+fn withdrawal_preserves_fifo_and_releases_only_its_own_slot() {
+    let mut session = Session::new();
+    let handles: Vec<_> = (0..MAX_OUTSTANDING)
+        .map(|n| session.client_submit(&[n as u8]).unwrap())
+        .collect();
+    session.client_cancel(&handles[1]).unwrap();
+    session.client_send(b"last").unwrap();
+    assert_eq!(session.client_cancel(&handles[1]), Err(Error::NotPending));
+    assert_eq!(session.client_send(b"extra"), Err(Error::Full));
+
+    for n in (0..MAX_OUTSTANDING).filter(|&n| n != 1) {
+        let (request, _) = session.server_receive().unwrap().unwrap();
+        assert_eq!(request, [n as u8]);
+    }
+    assert_eq!(session.server_receive().unwrap().unwrap().0, b"last");
+    // A client can cancel even after the server dropped the reply token.
+    session.client_cancel(&handles[0]).unwrap();
+    session.client_send(b"replacement").unwrap();
+}
+
+#[test]
+fn cancellation_is_session_local_and_loses_to_an_enqueued_reply() {
+    let mut session = Session::new();
+    let mut other = Session::new();
+    let stale = session.client_submit(b"same").unwrap();
+    let (_, revoked) = session.server_receive().unwrap().unwrap();
+    let foreign = other.client_submit(b"same").unwrap();
+    assert_eq!(session.client_cancel(&foreign), Err(Error::NotPending));
+    assert_eq!(other.client_cancel(&stale), Err(Error::NotPending));
+    session.client_cancel(&stale).unwrap();
+    let active = session.client_submit(b"same").unwrap();
+    let (_, token) = session.server_receive().unwrap().unwrap();
+    assert_eq!(session.client_cancel(&stale), Err(Error::NotPending));
+    assert_eq!(
+        session.server_reply(&revoked, b"late"),
+        Err(Error::InvalidReply)
+    );
+    session.server_reply(&token, b"ready").unwrap();
+    assert_eq!(session.client_cancel(&active), Err(Error::NotPending));
+    assert_eq!(session.client_receive().unwrap().unwrap(), b"ready");
+    assert!(session.client_receive().unwrap().is_none());
+    other.close(Task::Server);
+    assert_eq!(other.client_cancel(&foreign), Err(Error::Closed));
+}

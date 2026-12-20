@@ -31,6 +31,7 @@ def signature_slots(image):
     require(end <= len(image) and count <= size // 8, "invalid load-command table")
     pos = 32
     sig = None
+    info = None
     for _ in range(count):
         require(pos + 8 <= end, "truncated load command")
         cmd, length = struct.unpack_from("<II", image, pos)
@@ -39,12 +40,36 @@ def signature_slots(image):
         if cmd == 0x1D:  # LC_CODE_SIGNATURE
             require(length == 16 and sig is None, "invalid/duplicate LC_CODE_SIGNATURE")
             sig = struct.unpack_from("<II", image, pos + 8)
+        elif cmd == 0x19:  # LC_SEGMENT_64
+            require(length >= 72, "truncated segment")
+            segment, vm, span, fileoff, filesz, _, _, sections = struct.unpack_from(
+                "<16s4Q3I", image, pos + 8)
+            require(length == 72 + sections * 80, "invalid section table")
+            for section in range(pos + 72, pos + length, 80):
+                name, parent, addr, n, start = struct.unpack_from("<16s16sQQI", image, section)
+                if name.split(b"\0", 1)[0] != b"__info_plist":
+                    continue
+                require(info is None, "duplicate Info.plist section")
+                flags, = struct.unpack_from("<I", image, section + 64)
+                require(segment == parent == b"__TEXT".ljust(16, b"\0") and
+                        name == b"__info_plist".ljust(16, b"\0") and flags == 0 and
+                        n > 0 and start >= end and fileoff <= start and
+                        start + n <= fileoff + filesz <= len(image) and
+                        addr == vm + start - fileoff and addr + n <= vm + span <= 1 << 64,
+                        "invalid file-backed Info.plist section")
+                info = start, start + n
         pos += length
     require(pos == end and sig is not None, "missing or malformed LC_CODE_SIGNATURE")
     offset, size = sig
     require(end <= offset and offset + size == len(image) and size >= 12,
             "invalid embedded signature range")
-    return offset, parse_superblob(image[offset:])
+    slots = parse_superblob(image[offset:])
+    if info is not None:
+        # CSSLOT_INFOSLOT seals the exact section bytes, including any padding.
+        start, stop = info
+        require(stop <= offset and 1 not in slots, "uncovered or ambiguous Info.plist")
+        slots[1] = image[start:stop]
+    return offset, slots
 
 
 def parse_superblob(blob):

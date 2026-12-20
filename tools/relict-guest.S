@@ -7,6 +7,43 @@
 .type relict_guest_entry, %function
 relict_guest_entry:
     stp x29, x30, [sp, #-16]!
+    // Exercise the same Mach selectors seen during standalone dyld startup.
+    // Unlike BSD, Mach preserves x1 and NZCV. Check both carry states.
+    mov x1, #42
+    cmp xzr, xzr
+    mov x16, #-28
+    bl relict_guest_svc
+    b.ne .Lfailed
+    b.cc .Lfailed
+    cmp x0, #1
+    b.ne .Lfailed
+    cmp x1, #42
+    b.ne .Lfailed
+    cmp xzr, x1
+    mov x16, #-26
+    bl relict_guest_svc
+    b.cs .Lfailed
+    cmp x0, #2
+    b.ne .Lfailed
+    mov x16, #-27
+    bl relict_guest_svc
+    cmp x0, #2
+    b.ls .Lfailed
+    cmn w0, #1 // MACH_PORT_DEAD
+    b.eq .Lfailed
+    mov x1, x0
+    mov x0, #1
+    mov x16, #-18
+    bl relict_guest_svc
+    cbnz x0, .Lfailed
+    mov x16, #-3
+    bl relict_guest_svc
+    mov x1, x0
+    mov x16, #-3
+    bl relict_guest_svc
+    cmp x0, x1
+    b.lo .Lfailed
+
     mov x16, #999
     bl relict_guest_svc
     b.cc .Lfailed
@@ -42,7 +79,9 @@ relict_guest_entry:
 
 .type relict_guest_svc, %function
 relict_guest_svc:
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-64]!
+    mrs x9, nzcv
+    str x9, [sp, #48]
     stp x0, x1, [sp, #16]
     stp x2, x16, [sp, #32]
     mov x8, #172 // arm64 Linux getpid
@@ -53,8 +92,16 @@ relict_svc_resume:
     ldp x1, x2, [sp, #16]
     ldp x3, x0, [sp, #32]
     bl relict_complete_trap
+    cmp x1, #4
+    b.ne .Lbsd
+    ldr x9, [sp, #48]
+    ldr x1, [sp, #24]
+    msr nzcv, x9
+    b .Lresume
+.Lbsd:
     cmp x1, #1 // carry set for BSD errno, cleared on success
-    ldp x29, x30, [sp], #48
+.Lresume:
+    ldp x29, x30, [sp], #64
     ret
 .size relict_guest_svc, .-relict_guest_svc
 
