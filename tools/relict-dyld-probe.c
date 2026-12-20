@@ -98,6 +98,25 @@ static void *reserve_at(uint64_t va, size_t size) {
     }
     return p;
 }
+static void map_darwin_commpage(void) {
+    // XNU 4570 osfmk/arm/cpu_capabilities.h and arm/commpage/commpage.c.
+    // Advertise the Darwin AArch64 16 KiB profile, not Linux's host page size.
+    const uint64_t base = UINT64_C(0xfffffc000);
+    uint8_t *p = reserve_at(base, DARWIN_PAGE);
+    if (mprotect(p, DARWIN_PAGE, PROT_READ | PROT_WRITE) < 0)
+        sysfail("initialize Darwin commpage");
+    const uint16_t version = 3;
+    const uint32_t spin_count = 1;
+    memcpy(p + 0x01e, &version, sizeof(version));
+    p[0x025] = 14;  // ARM64 user page shift
+    memcpy(p + 0x02c, &spin_count, sizeof(spin_count));
+    p[0x037] = 14;  // D10AP kernel page shift
+    // Leave runtime features and clocks unadvertised in this startup probe.
+    if (mprotect(p, DARWIN_PAGE, PROT_READ) < 0)
+        sysfail("protect Darwin commpage");
+    printf("Commpage: %#" PRIx64 " read-only, version %u, ARM64/kernel page shift %u/%u\n",
+           base, (unsigned)p[0x01e], (unsigned)p[0x025], (unsigned)p[0x037]);
+}
 static bool exec_contains(struct image im, uintptr_t pc, size_t n) {
     for (size_t i = 0; i < im.count; ++i) {
         struct segment s = im.segments[i];
@@ -435,6 +454,7 @@ int main(int argc, char **argv) {
     struct image dyld = map_macho(dyld_path, true);
     struct image main = map_macho(argv[2], false);
     struct image cache = map_cache(cache_path);
+    map_darwin_commpage();
     free(dyld_path);
     free(cache_path);
     uintptr_t sp = build_stack(main.header);

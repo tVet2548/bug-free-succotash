@@ -32,6 +32,18 @@ With the original D10AP `15G77` files, a Linux ARM64 guest under QEMU TCG mapped
 
 Pass `--reply-port` to continue after the first trap on ARM64 Linux. The probe allocates a fresh guest name for `mach_reply_port`, confirms dyld resumes, and observes the next stop without answering another syscall.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:49cf0cfa3e4d07592713dec6e277b1cd329b3c5a6b2740e5045dedb009b65b82 -->
+
 On the same 15G77 image under QEMU ARM64 Linux, dyld returned from `mach_reply_port` with guest name `2`. Before a third syscall, it faulted at `dyld+0x2d488` while reading address `0xfffffc037`, the kernel page-shift byte in the Darwin commpage. The probe does not map the commpage. No Mach message, shared-cache query or application entry was observed.
+
+## Commpage follow-up
+
+The probe now maps a read-only commpage at `0xfffffc000`. The startup profile sets format version 3, initial spin count 1, and ARM64 user and kernel page shifts to 14 for the 16 KiB target. Runtime-dependent fields are zero and optional timekeeping capabilities are not advertised. See Apple's [field layout](https://github.com/apple-oss-distributions/xnu/blob/925687e1592f2ca08052622e35d1f61df4ad3c85/osfmk/arm/cpu_capabilities.h#L170-L188) and [initialization](https://github.com/apple-oss-distributions/xnu/blob/925687e1592f2ca08052622e35d1f61df4ad3c85/osfmk/arm/commpage/commpage.c#L71-L120).
+
+With that page in place, `--reply-port` passed the prior memory fault and captured BSD selector 372 at dyld offset `0x2eb50`. Apple's [syscall table](https://github.com/apple-oss-distributions/xnu/blob/925687e1592f2ca08052622e35d1f61df4ad3c85/bsd/kern/syscalls.master#L565) identifies it as `thread_selfid`. The probe stopped without answering it. Verified in QEMU ARM64 Linux only.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
