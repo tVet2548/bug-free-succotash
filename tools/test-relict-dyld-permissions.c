@@ -36,5 +36,16 @@ int main(int argc, char **argv) {
     check_permissions(cache.segments[1].va, "rw-p");
     check_permissions(cache.segments[2].va, "r--p");
     check_permissions(launchd.entry, "r--p");
+    uintptr_t start = launchd.header + DARWIN_PAGE;
+    check_permissions(start, "r--p");
+    if (!linkedit_advice(&launchd, start, DARWIN_PAGE) ||
+        linkedit_advice(&launchd, launchd.header, DARWIN_PAGE) ||
+        linkedit_advice(&launchd, start + 1, DARWIN_PAGE) ||
+        linkedit_advice(&launchd, start, DARWIN_PAGE - 1) ||
+        linkedit_advice(&launchd, start, 2 * DARWIN_PAGE) ||
+        linkedit_advice(&launchd, start, 0) ||
+        linkedit_advice(&launchd, start + DARWIN_PAGE, UINT64_MAX - DARWIN_PAGE + 1))
+        fail("unexpected __LINKEDIT advice range");
+    puts("PASS: MADV_FREE accepts only complete read-only __LINKEDIT pages");
     puts("PASS: launchd and cache text are non-executable");
 }

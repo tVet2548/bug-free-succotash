@@ -15,6 +15,8 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -47,7 +49,9 @@ open class ProbeActivity : AppCompatActivity() {
             copy.isEnabled = false
             result.text = "Running…"
             lifecycleScope.launch {
-                result.text = withContext(Dispatchers.IO) { runChild(mode) }
+                result.text = withContext(Dispatchers.IO) {
+                    withProbeSession { runChild(mode) }
+                }
                 copy.isEnabled = true
                 run.isEnabled = true
                 crash.isEnabled = true
@@ -104,6 +108,7 @@ open class ProbeActivity : AppCompatActivity() {
         } catch (e: Exception) {
             "FAIL: ${e.message ?: e.javaClass.simpleName}"
         }
+        currentCoroutineContext().ensureActive()
         val report = "$header\n$body"
         return try {
             log.writeText(report + "\n")

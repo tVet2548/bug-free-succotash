@@ -30,6 +30,7 @@ struct image {
     size_t count;
     uint64_t low, high, entry;
     uintptr_t base, header;
+    uint64_t linkedit_va, linkedit_bytes;
 };
 static long page;
 
@@ -134,11 +135,18 @@ static bool exec_contains(struct image im, uintptr_t pc, size_t n) {
 }
 enum image_role { DYLINKER, FIXTURE, SYSTEM_MAIN, FRESH_FIXTURE };
 
+// The system executable is mapped at zero slide. Only accept complete
+// guest pages within the immutable, file-supplied part of __LINKEDIT.
+static inline bool linkedit_advice(const struct image *im, uint64_t addr, uint64_t len) {
+    return im && addr && len && !(addr % DARWIN_PAGE) && !(len % DARWIN_PAGE) &&
+           addr >= im->linkedit_va && fits(addr - im->linkedit_va, len, im->linkedit_bytes);
+}
+
 static struct image map_macho(const char *path, enum image_role role) {
     bool dylinker = role == DYLINKER;
     bool relative_entry = false;
     struct file file = open_image(path);
-    if (role == FRESH_FIXTURE) {
+    if (role == FRESH_FIXTURE || role == SYSTEM_MAIN) {
         struct stat st;
         if (fstat(file.fd, &st)) sysfail("fixture credentials");
         if (st.st_mode & (S_ISUID | S_ISGID)) fail("set-ID fixture unsupported");
@@ -168,6 +176,12 @@ static struct image map_macho(const char *path, enum image_role role) {
                                 u64(cmd + 48), (int)u32(cmd + 60)};
             if (!s.size && s.bytes) fail("file bytes without virtual segment");
             if (s.size && (s.prot || s.bytes)) add_segment(&im, s, file);
+            if (role == SYSTEM_MAIN && !memcmp(cmd + 8, "__LINKEDIT\0\0\0\0\0", 16)) {
+                if (im.linkedit_bytes || !s.bytes || s.prot != PROT_READ)
+                    fail("invalid read-only __LINKEDIT");
+                im.linkedit_va = s.va;
+                im.linkedit_bytes = s.bytes;
+            }
         } else if ((dylinker || role == SYSTEM_MAIN) && kind == 5) {  // LC_UNIXTHREAD
             if (has_entry || length != 288 || u32(cmd + 8) != 6 || u32(cmd + 12) != 68)
                 fail("unsupported ARM64 thread state");
@@ -325,12 +339,26 @@ static struct image map_cache(const char *path, size_t *size, bool private_data)
 enum { STAT_BYTES = 144, CACHE_FILES = 4 };
 struct cache_record { uint8_t present, stat[STAT_BYTES]; };
 
+// These are isolated diagnostic identities, never real launchd jobs or PID 1.
+struct system_target {
+    const char *option, *path, *label;
+    unsigned fixture_pid;
+    bool large_job;
+};
+
+static const struct system_target targets[] = {
+    {"launchd", "/sbin/launchd", "Launchd", 2, false},
+    {"backboardd", "/usr/libexec/backboardd", "backboardd", 3, true},
+    {"springboard", "/System/Library/CoreServices/SpringBoard.app/SpringBoard", "SpringBoard", 4, true},
+};
+
 struct trace_options {
     const struct cache_record *records;
     bool denial, credentials, region, diagnostic;
     uintptr_t stack_low, stack_high;
     uint64_t cache_base, cache_end;
-    const struct image *cache, *launchd;
+    const struct image *cache, *system_main;
+    const struct system_target *target;
 };
 
 static uintptr_t build_stack(uintptr_t header, const char *path, struct trace_options *opts) {
@@ -662,6 +690,89 @@ static bool known_lookup(struct image dyld) {
     return fingerprint == UINT64_C(0x7f0ed47775203eff);
 }
 
+static void run_to_exits(pid_t child, struct user_pt_regs *r,
+                         const uintptr_t *exits, unsigned stops) {
+    struct user_hwdebug_state state = {0};
+    struct iovec io = {&state, 8 + stops * sizeof(state.dbg_regs[0])};
+    // Linux arm64 encode_ctrl_reg: four bytes, execute, EL0, enabled.
+    for (unsigned i = 0; i < stops; ++i) {
+        state.dbg_regs[i].addr = exits[i];
+        state.dbg_regs[i].ctrl = (15u << 5) | (2u << 1) | 1u;
+    }
+    if (ptrace(PTRACE_SETREGSET, child, NT_ARM_HW_BREAK, &io)) sysfail("arm sequence exit stops");
+    if (ptrace(PTRACE_CONT, child, 0, 0)) sysfail("run guest sequence");
+    siginfo_t si = stopped(child, SIGTRAP);
+    *r = read_regs(child);
+    bool matched = false;
+    for (unsigned i = 0; i < stops; ++i) {
+        if (r->pc == state.dbg_regs[i].addr) matched = true;
+        state.dbg_regs[i].ctrl = 0;
+    }
+    if (si.si_code != TRAP_HWBKPT || !matched) fail("unexpected sequence stop");
+    if (ptrace(PTRACE_SETREGSET, child, NT_ARM_HW_BREAK, &io)) sysfail("clear sequence stops");
+}
+
+// Trace only the observed 15G77 loader layout. This fingerprint is a
+// diagnostic selector, never a signature or a process identity.
+static bool known_phases(const struct image *dyld) {
+    if (!exec_contains(*dyld, dyld->base, 0x30000)) return false;
+    const uint8_t *text = (const uint8_t *)dyld->base;
+    uint64_t hash = UINT64_C(14695981039346656037);
+    for (unsigned i = 0; i < 0x30000; ++i)
+        hash = (hash ^ text[i]) * UINT64_C(1099511628211);
+    return hash == UINT64_C(0xc7f3068c5df883e5);
+}
+
+static bool trace_binding(pid_t child, const struct image *dyld, struct user_pt_regs *r) {
+    uintptr_t base = dyld->base;
+    uintptr_t start = r->pc - base;
+    uintptr_t end;
+    if (start == 0x10fe4) end = 0x11080; // weak coalescing loop
+    else if (start == 0x19f8c) end = 0x1a118; // bind opcode walk
+    else return false;
+    const uintptr_t exits[] = {base + end, base + 0x1944, base + 0x16a8,
+                               base + 0x2a4b8, base + 0x2a500, base + 0x2a5f8};
+    run_to_exits(child, r, exits, 6);
+    printf("Binding stop: dyld+%#" PRIx64 " -> dyld+%#" PRIx64 "\n",
+           (uint64_t)start, (uint64_t)(r->pc - base));
+    return true;
+}
+
+// 15G77 dyld+0xee24: scan image states until the next match or the end.
+// The nonmatching edge only increments w23 and compares it with w8. Stop
+// before the first state write, call, or epilogue. Neither block uses TLS.
+static bool scan_image_states(pid_t child, const struct image *dyld, struct user_pt_regs *r) {
+    static const uint32_t test[] = {
+        0xf9404e89, 0x78775935, 0xf9405e89, 0x3875692a, 0x7100055f, 0x54000221
+    };
+    static const uint32_t advance[] = {0x110006f7, 0x6b0802ff, 0x54fffd03};
+    uintptr_t pc = r->pc;
+    uint32_t index = r->regs[23], count = r->regs[8];
+    if (pc != dyld->base + 0xee24 || index >= count || count > 65536 ||
+        !exec_contains(*dyld, pc, 0x68) ||
+        memcmp((void *)pc, test, sizeof(test)) ||
+        memcmp((void *)(pc + 0x58), advance, sizeof(advance))) return false;
+    const uintptr_t exits[] = {pc + sizeof(test), pc + 0x64};
+    run_to_exits(child, r, exits, 2);
+    return true;
+}
+
+// Coalesce straight-line A64 instructions in the two larger jobs only.
+// Stop before the branches/exception/system group (including SVC and MRS),
+// exclusive accesses, or any address outside the file-backed text.
+static bool run_linear(pid_t child, const struct image *dyld, struct user_pt_regs *r) {
+    uintptr_t end = r->pc;
+    while (end - r->pc < 256 && exec_contains(*dyld, end, 8)) {
+        uint32_t op = u32((const uint8_t *)end);
+        if ((op & 0x1c000000) == 0x14000000 || (op & 0x3f000000) == 0x08000000)
+            break;
+        end += 4;
+    }
+    if (end - r->pc < 16) return false;
+    run_to_exits(child, r, &end, 1);
+    return true;
+}
+
 // PTRACE_SINGLESTEP loses the exclusive reservation before STXR. Let the
 // guest CPU run the observed LDAXR/CBNZ/STXR/CBNZ loop as one unit. Stop
 // at either exit without changing the guest instructions or the lock.
@@ -689,26 +800,12 @@ static bool run_bounded_sequence(pid_t child, struct image dyld, struct user_pt_
     // Stop before its RET or at either external error handler's entry.
     static const uintptr_t lookup_exits[] = {0x12bb0, 0x1944, 0x16a8};
     unsigned stops = lookup ? 3 : unlock ? 1 : 2;
-    struct user_hwdebug_state state = {0};
-    struct iovec io = {&state, 8 + stops * sizeof(state.dbg_regs[0])};
-    // Linux arm64 encode_ctrl_reg: four bytes, execute, EL0, enabled.
-    for (unsigned i = 0; i < stops; ++i) {
-        state.dbg_regs[i].addr = lookup ? dyld.base + lookup_exits[i] :
-                                     scan ? pc + (i ? 0xa4 : 0x0c)
-                                     : pc + (unlock ? sizeof(release) : sizeof(sequence)) + i * 4;
-        state.dbg_regs[i].ctrl = (15u << 5) | (2u << 1) | 1u;
-    }
-    if (ptrace(PTRACE_SETREGSET, child, NT_ARM_HW_BREAK, &io)) sysfail("arm sequence exit stops");
-    if (ptrace(PTRACE_CONT, child, 0, 0)) sysfail("run guest sequence");
-    siginfo_t si = stopped(child, SIGTRAP);
-    *r = read_regs(child);
-    bool matched = false;
-    for (unsigned i = 0; i < stops; ++i) {
-        if (r->pc == state.dbg_regs[i].addr) matched = true;
-        state.dbg_regs[i].ctrl = 0;
-    }
-    if (si.si_code != TRAP_HWBKPT || !matched) fail("unexpected sequence stop");
-    if (ptrace(PTRACE_SETREGSET, child, NT_ARM_HW_BREAK, &io)) sysfail("clear sequence stops");
+    uintptr_t exits[3];
+    for (unsigned i = 0; i < stops; ++i)
+        exits[i] = lookup ? dyld.base + lookup_exits[i] :
+                   scan ? pc + (i ? 0xa4 : 0x0c) :
+                   pc + (unlock ? sizeof(release) : sizeof(sequence)) + i * 4;
+    run_to_exits(child, r, exits, stops);
     if (!lookup && !scan) printf("Guest lock exit dyld+%#" PRIx64 "\n", (uint64_t)(r->pc - dyld.base));
     return true;
 }
@@ -717,7 +814,7 @@ static bool trace_after_set_cthread(pid_t child, const struct image *dyld,
                                     struct user_pt_regs r, uint32_t reply_port, struct port_space *ports,
                                     const struct trace_options *opts) {
     bool queried_region = false;
-    const uint64_t fixture_pid = 2;
+    const unsigned fixture_pid = opts->target ? opts->target->fixture_pid : 2;
     unsigned stats = 0, writes = 0, clocks = 0, pid_queries = 0;
     enum { STATUS, CREDENTIALS, REGION, NEXT } event = STATUS;
     const char *labels[] = {"Fifth", "Sixth", "Seventh", "Eighth", "Ninth", "Tenth", "Eleventh", "Twelfth", "Thirteenth"};
@@ -747,9 +844,11 @@ static bool trace_after_set_cthread(pid_t child, const struct image *dyld,
     // can supply Darwin's read-only register value whenever dyld reads it,
     // without patching firmware text or touching Linux's TLS registers.
     unsigned reads = 0;
-    const bool fast_lookup = opts->launchd && known_lookup(*dyld);
-    unsigned lookups = 0;
-    const unsigned budget = opts->launchd ? 786432 : opts->diagnostic ? 196608 : 65536;
+    const bool fast_lookup = opts->system_main && known_lookup(*dyld);
+    unsigned lookups = 0, scans = 0, blocks = 0;
+    const bool large_job = opts->target && opts->target->large_job;
+    const bool phases = large_job && known_phases(dyld);
+    const unsigned budget = opts->system_main ? 786432 : opts->diagnostic ? 196608 : 65536;
     for (unsigned step = 0; ; ++step) {
         // Record the CPU's selected target without resuming the tracee there.
         // Neither mapping is executable until firmware trust is established.
@@ -758,11 +857,12 @@ static bool trace_after_set_cthread(pid_t child, const struct image *dyld,
             const struct image *image = opts->cache;
             if (exec_contains(*image, r.pc, 4)) {
                 boundary = "Cache";
-            } else if (opts->launchd && exec_contains(*opts->launchd, r.pc, 4)) {
-                image = opts->launchd;
-                boundary = "Launchd";
+            } else if (opts->system_main && exec_contains(*opts->system_main, r.pc, 4)) {
+                image = opts->system_main;
+                boundary = opts->target->label;
             }
             if (boundary) {
+                if (large_job) printf("Completed image scans=%u linear blocks=%u\n", scans, blocks);
                 printf("%s boundary: pc=%#" PRIx64 " offset=%#" PRIx64
                        " lr=%#" PRIx64 " (stopped before execution)\n",
                        boundary, (uint64_t)r.pc, (uint64_t)(r.pc - image->base),
@@ -779,11 +879,20 @@ static bool trace_after_set_cthread(pid_t child, const struct image *dyld,
         if (opts->diagnostic && step && step % 32768 == 0)
             printf("Trace step=%u dyld+%#" PRIx64 " x0=%#" PRIx64 " x1=%#" PRIx64 "\n",
                    step, (uint64_t)(r.pc - dyld->base), (uint64_t)r.regs[0], (uint64_t)r.regs[1]);
+        if (phases && !pending_step && trace_binding(child, dyld, &r)) continue;
+        if (large_job && !pending_step && scan_image_states(child, dyld, &r)) {
+            ++scans;
+            continue;
+        }
         bool lookup = fast_lookup && r.pc == dyld->base + 0x129d0;
         if (opts->diagnostic && run_bounded_sequence(child, *dyld, &r, lookup)) {
             if (lookup && (++lookups == 1 || lookups % 128 == 0))
                 printf("Symbol lookups: %u stop=dyld+%#" PRIx64 " step=%u\n",
                        lookups, (uint64_t)(r.pc - dyld->base), step);
+            continue;
+        }
+        if (large_job && !pending_step && run_linear(child, dyld, &r)) {
+            ++blocks;
             continue;
         }
         if (emulate_thread_pointer_read(&r, u32((const uint8_t *)(uintptr_t)r.pc), thread)) {
@@ -871,10 +980,28 @@ static bool trace_after_set_cthread(pid_t child, const struct image *dyld,
                     pending_step = true;
                     continue;
                 }
+                // XNU 4570 vm_map_msync permits retaining shared pages for
+                // VM_SYNC_KILLPAGES. We share these read-only snapshot pages
+                // with the supervisor after fork. Never zero the anonymous
+                // copy: it has no file pager to restore the original bytes.
+                if (queried_region && r.regs[16] == 75 && r.regs[2] == 5 &&
+                    linkedit_advice(opts->system_main, r.regs[0], r.regs[1])) {
+                    uint64_t addr = r.regs[0], len = r.regs[1];
+                    r.regs[0] = r.regs[1] = 0;
+                    r.pstate &= ~carry;
+                    write_regs(child, &r);
+                    r = read_regs(child);
+                    if (r.regs[0] || r.regs[1] || (r.pstate & carry))
+                        fail("madvise reply mismatch");
+                    printf("madvise: MADV_FREE __LINKEDIT addr=%#" PRIx64 " len=%#" PRIx64
+                           " retained shared pages x0=0 x1=0 carry=0\n", addr, len);
+                    pending_step = true;
+                    continue;
+                }
                 // The diagnostic guest has no DTrace device in its /dev.
                 // dyld 551 registers DOF sections only if this open succeeds.
                 static const char helper[] = "/dev/dtracehelper";
-                if (opts->launchd && queried_region && r.regs[16] == 5 &&
+                if (opts->system_main && queried_region && r.regs[16] == 5 &&
                     r.regs[1] == 2 && exec_contains(*dyld, r.regs[0], sizeof(helper)) &&
                     !memcmp((const void *)(uintptr_t)r.regs[0], helper, sizeof(helper))) {
                     r.regs[0] = 2; // Darwin ENOENT
@@ -944,7 +1071,7 @@ static bool trace_after_set_cthread(pid_t child, const struct image *dyld,
                     r = read_regs(child);
                     if (r.regs[0] != fixture_pid || r.regs[1] || (r.pstate & carry))
                         fail("getpid register mismatch");
-                    puts("getpid: guest pid=2 x1=0 carry=0");
+                    printf("getpid: guest pid=%u x1=0 carry=0\n", fixture_pid);
                     ++pid_queries;
                     pending_step = true;
                     continue;
@@ -1078,7 +1205,7 @@ static void check_filter(void) {
 static int probe(struct image dyld, uintptr_t sp, bool trace_reply_port, bool trace_thread_id,
                   bool trace_thread_pointer, const struct trace_options *opts) {
     fflush(stdout);
-    alarm(opts->launchd ? 360 : opts->diagnostic ? 150 : 20);
+    alarm(opts->system_main ? 360 : opts->diagnostic ? 150 : 20);
     pid_t child = filtered_child();
     bool observed = true;
     struct user_pt_regs r = read_regs(child);
@@ -1136,19 +1263,22 @@ int main(int argc, char **argv) {
         return 0;
     }
 #endif
-    const char *system_path = NULL;
-    if (argc == 3) {
-        if (!strcmp(argv[2], "--map-launchd")) system_path = "/sbin/launchd";
-        if (!strcmp(argv[2], "--map-springboard"))
-            system_path = "/System/Library/CoreServices/SpringBoard.app/SpringBoard";
-        if (!strcmp(argv[2], "--map-backboardd")) system_path = "/usr/libexec/backboardd";
+    bool diagnostic = argc == 5 && !strcmp(argv[3], "--console");
+    const struct system_target *target = NULL;
+    const char *prefix = diagnostic ? "--" : "--map-";
+    if ((argc == 3 || diagnostic) && !strncmp(argv[2], prefix, strlen(prefix))) {
+        const char *name = argv[2] + strlen(prefix);
+        for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); ++i) {
+            if (!strcmp(name, targets[i].option)) {
+                target = &targets[i];
+                break;
+            }
+        }
     }
-    bool launchd_console = argc == 5 && !strcmp(argv[2], "--launchd") && !strcmp(argv[3], "--console");
-    if (launchd_console) system_path = "/sbin/launchd";
+    const char *system_path = target ? target->path : NULL;
     bool map_only = argc == 4 && !strcmp(argv[3], "--map-only");
     bool trace_reply_port = argc == 4 && !strcmp(argv[3], "--reply-port");
     bool trace_thread_id = argc == 4 && !strcmp(argv[3], "--thread-id");
-    bool diagnostic = launchd_console || (argc == 5 && !strcmp(argv[3], "--console"));
     bool private_data = diagnostic || (argc == 5 && !strcmp(argv[3], "--cache-data"));
     bool trace_stat = private_data || (argc == 5 && !strcmp(argv[3], "--cache-stat"));
     bool region = trace_stat || (argc == 4 && !strcmp(argv[3], "--region"));
@@ -1157,7 +1287,8 @@ int main(int argc, char **argv) {
     bool trace_thread_pointer = test_denial || (argc == 4 && !strcmp(argv[3], "--thread-pointer"));
     bool fixture_mode = map_only || trace_reply_port || trace_thread_id || trace_thread_pointer;
     if (!system_path && (!fixture_mode || !strncmp(argv[2], "--", 2))) {
-        fprintf(stderr, "usage: %s PREPARED_ROOT --map-launchd | --map-springboard | --map-backboardd | --launchd --console METADATA | IOS_MAIN_MACHO "
+        fprintf(stderr, "usage: %s PREPARED_ROOT --map-launchd | --map-springboard | --map-backboardd | "
+                        "(--launchd|--backboardd|--springboard) --console METADATA | IOS_MAIN_MACHO "
                         "[--map-only|--reply-port|--thread-id|--thread-pointer|--test-csops-denial|--credentials|--region|--cache-stat METADATA|--cache-data METADATA|--console METADATA]\n", argv[0]);
         return 2;
     }
@@ -1183,7 +1314,7 @@ int main(int argc, char **argv) {
     struct trace_options opts = {
         .diagnostic = diagnostic, .denial = test_denial, .credentials = credentials,
         .region = region, .cache_base = cache.base, .cache_end = cache.high, .cache = &cache,
-        .launchd = launchd_console ? &main : NULL
+        .system_main = target && diagnostic ? &main : NULL, .target = target
     };
     struct cache_record records[CACHE_FILES];
     if (trace_stat) {
@@ -1204,15 +1335,15 @@ int main(int argc, char **argv) {
     uintptr_t sp = build_stack(main.header, system_path ? system_path : "/relict/entry-probe", &opts);
     printf("Mapped: dyld=%zu main=%zu cache=%zu (inactive) entry=%#" PRIx64 " stack=%#" PRIxPTR "\n",
            dyld.count, main.count, cache.count, dyld.entry, sp);
-    if (system_path && !launchd_console) {
+    if (system_path && !diagnostic) {
         const uint64_t *words = (const uint64_t *)sp;
         printf("Map only: argv[0]=%s apple[0]=%s\n",
                (const char *)(uintptr_t)words[2], (const char *)(uintptr_t)words[5]);
         return 0;
     }
-    if (launchd_console) {
-        printf("Entering dyld for a mapped /sbin/launchd (launchd entry=%#" PRIx64 ")\n",
-               main.entry);
+    if (target) {
+        printf("Entering dyld for a mapped %s (%s entry=%#" PRIx64 ")\n",
+               system_path, strrchr(system_path, '/') + 1, main.entry);
     }
     if (map_only) return 0;
 #ifdef __aarch64__

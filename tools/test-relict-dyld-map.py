@@ -115,7 +115,15 @@ def main():
                                       capture_output=True, timeout=10)
             if rejected.returncode != 2:
                 raise AssertionError(rejected)
-        print("PASS: SpringBoard and backboardd map-only identities and mode isolation")
+            console_mode = mode.replace("--map-", "--")
+            for bits in (0o4600, 0o2600):
+                executable.chmod(bits)
+                rejected = subprocess.run([probe, root, console_mode, "--console", "metadata"],
+                                          capture_output=True, text=True, timeout=10)
+                if rejected.returncode != 1 or "set-ID fixture unsupported" not in rejected.stderr:
+                    raise AssertionError(rejected)
+            executable.chmod(0o600)
+        print("PASS: SpringBoard and backboardd paths, mode isolation and set-ID rejection")
         thread = struct.pack("<4I33Q2I", 5, 288, 6, 68, *([0] * 32), base + 0x2000, 0, 0)
         launchd.write_bytes(macho(2, base, 5, thread))
         result = subprocess.run([probe, root, "--map-launchd"], check=True,
@@ -139,7 +147,17 @@ def main():
 
         if len(sys.argv) > 2:
             permissions = Path(sys.argv[2]).resolve(strict=True)
-            launchd.write_bytes(macho(2, base, 5, lc_main(0x1000)))
+            # Last page includes zero-fill, so only the first is eligible.
+            for prot in (3, 1):
+                linkedit = struct.pack("<II16s4Q4I", 0x19, 72, b"__LINKEDIT",
+                                       base + PAGE, 2 * PAGE, PAGE, PAGE + 1, prot, prot, 0, 0)
+                launchd.write_bytes(macho(2, base, 5, lc_main(0x1000), linkedit)
+                                    + bytes(PAGE + 1))
+                if prot == 3:
+                    rejected = subprocess.run([probe, root, "--map-launchd"], text=True,
+                                              capture_output=True, timeout=10)
+                    if rejected.returncode != 1 or "invalid read-only __LINKEDIT" not in rejected.stderr:
+                        raise AssertionError(rejected)
             struct.pack_into("<Q", raw, PAGE, 0)
             cache_path.write_bytes(raw)
             subprocess.run([permissions, launchd, dylinker, cache_path], check=True, timeout=10)
