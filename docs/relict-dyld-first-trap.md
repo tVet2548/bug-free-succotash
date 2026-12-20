@@ -1,0 +1,25 @@
+<!-- coderabbit-ai-generated:v1 -->
+
+# First trap in iOS 11.4.1 dyld
+
+`relict-dyld-probe` is a standalone Linux ARM64 test. It maps the main Mach-O, standalone dyld, and shared-cache ranges; builds the Darwin startup stack; and enters dyld in a traced child. The child has no permission to issue host syscalls. Its parent can return only the modeled guest task port from the first `task_self_trap`, then single-step one guest instruction and stop. An unexpected first selector fails without a reply. The cache is mapped read-only and non-executable for this milestone; no shared-region call is handled.
+
+## Inputs and invocation
+
+Use a read-only prepared System root from iOS 11.4.1 (`15G77`, D10AP) containing `usr/lib/dyld` and `System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64`. Keep both files local and unchanged. If the prepared input is a disk image, make its System volume readable separately and pass that directory. The tool takes the root path explicitly.
+
+From the Relict checkout, on Linux ARM64 with a C compiler, Clang and Python:
+
+```sh
+scratch=$(mktemp -d)
+clang --target=arm64-apple-ios11.4 -c tools/relict-dyld-main.S -o "$scratch/main.o"
+python3 tools/build-relict-macho.py --dyld-probe "$scratch/main.o" "$scratch/main.macho"
+cc -std=c11 -Wall -Wextra -Werror -O2 tools/relict-dyld-probe.c -o "$scratch/relict-dyld-probe"
+"$scratch/relict-dyld-probe" /path/to/15G77-system "$scratch/main.macho"
+```
+
+Append `--map-only` to validate and map the images on Linux without executing ARM64 instructions. Execution needs Linux ARM64, including a full-system ARM64 VM, with seccomp and child tracing available. The Android APK continues to use its separate static sample runner.
+
+## Result
+
+With the original D10AP `15G77` files, a Linux ARM64 guest under QEMU TCG mapped three dyld segments, one main segment and three inactive cache ranges. At dyld offset `0x2d708`, its first `svc #0x80` had `x16=-28` and `x8=0`. The parent verified guest port `1` in `x0` and observed a single-step trap after the following `ret`, still in dyld text. The child was stopped before a second syscall. Android device execution was not tested.
