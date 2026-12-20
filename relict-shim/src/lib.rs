@@ -3,6 +3,7 @@
 
 use core_sandbox::vfs::normalize_guest_path;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::path::PathBuf;
 
 pub const GUEST_BASE: u64 = 0x10000;
@@ -36,6 +37,9 @@ pub const DARWIN_ENOSYS: u32 = 78;
 pub const DARWIN_EPERM: u32 = 1;
 pub const ARM64_CARRY: u64 = 1 << 29;
 const KERN_INVALID_ARGUMENT: u32 = 4;
+const MACH_PORT_NULL: u32 = 0;
+const MACH_PORT_DEAD: u32 = u32::MAX;
+const TASK_SELF_NAME: u32 = 1;
 
 // Known privileged BSD operations in the scoped XNU table. Fall-through for
 // any other unimplemented selector is fail-closed as well.
@@ -86,6 +90,28 @@ struct Descriptor {
     flags: u64,
 }
 
+/// Names belong to one simulated task. There is no deallocation yet, so
+/// issued reply names can be tracked as an interval without allocating memory.
+struct PortNamespace {
+    next_replies: Range<u32>,
+}
+
+impl Default for PortNamespace {
+    fn default() -> Self {
+        Self {
+            next_replies: TASK_SELF_NAME + 1..MACH_PORT_DEAD,
+        }
+    }
+}
+
+impl PortNamespace {
+    // XNU ipc_tt.c: mach_reply_port allocates in the caller's IPC space and
+    // returns MACH_PORT_NULL on failure.
+    fn allocate_reply(&mut self) -> u32 {
+        self.next_replies.next().unwrap_or(MACH_PORT_NULL)
+    }
+}
+
 pub struct Kernel {
     files: BTreeMap<PathBuf, Vec<u8>>,
     fds: BTreeMap<u64, Descriptor>,
@@ -93,6 +119,7 @@ pub struct Kernel {
     next_address: u64,
     mapped_bytes: usize,
     exited: bool,
+    ports: PortNamespace,
     unsupported: BTreeMap<i32, u64>,
     unsupported_overflow: u64,
 }
@@ -121,6 +148,7 @@ impl Default for Kernel {
             next_address: GUEST_BASE + PAGE_SIZE as u64,
             mapped_bytes: 0,
             exited: false,
+            ports: PortNamespace::default(),
             unsupported: BTreeMap::new(),
             unsupported_overflow: 0,
         }
@@ -133,8 +161,8 @@ fn stdio_path(fd: u64) -> PathBuf {
 
 type Handler = fn(&mut Kernel, [u64; 8]) -> Outcome;
 const HANDLERS: &[(i32, Handler)] = &[
-    (-28, |_, _| Outcome::Mach(1)), // task_self_trap
-    (-26, |_, _| Outcome::Mach(2)), // mach_reply_port, single simulated thread
+    (-28, |_, _| Outcome::Mach(TASK_SELF_NAME)), // task_self_trap
+    (-26, |k, _| Outcome::Mach(k.ports.allocate_reply())), // mach_reply_port
     (1, |k, a| {
         k.exited = true;
         Outcome::Exit(a[0] as u8)
@@ -369,3 +397,18 @@ impl Kernel {
 #[cfg(feature = "fixture")]
 #[allow(unsafe_code)]
 mod fixture;
+
+#[cfg(test)]
+mod port_namespace_tests {
+    use super::*;
+
+    #[test]
+    fn exhausted_reply_space_never_returns_dead_or_reuses_a_name() {
+        let mut ports = PortNamespace {
+            next_replies: MACH_PORT_DEAD - 1..MACH_PORT_DEAD,
+        };
+        assert_eq!(ports.allocate_reply(), MACH_PORT_DEAD - 1);
+        assert_eq!(ports.allocate_reply(), MACH_PORT_NULL);
+        assert_eq!(ports.allocate_reply(), MACH_PORT_NULL);
+    }
+}

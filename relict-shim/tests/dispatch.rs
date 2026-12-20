@@ -126,6 +126,24 @@ fn mach_reply_port_returns_distinct_guest_port() {
 }
 
 #[test]
+fn mach_reply_port_allocates_in_each_guest_task() {
+    use relict_shim::{Arm64Reply, ARM64_CARRY};
+
+    let mut a = Kernel::default();
+    let mut b = Kernel::default();
+    assert_eq!(call(&mut a, -26, &[]), Mach(2));
+    assert_eq!(call(&mut a, -26, &[u64::MAX; 8]), Mach(3));
+    assert_eq!(call(&mut b, -26, &[]), Mach(2));
+    assert_eq!(call(&mut a, -28, &[]), Mach(1));
+    assert_eq!(call(&mut b, -28, &[]), Mach(1));
+    assert_eq!(
+        call(&mut a, -26, &[]).arm64_reply(ARM64_CARRY),
+        Arm64Reply::Mach { x0: 4 }
+    );
+    assert_eq!(call(&mut b, -26, &[]), Mach(3));
+}
+
+#[test]
 fn unknown_numbers_are_logged_with_their_sign() {
     let mut k = Kernel::default();
     for n in [0, 9999, i32::MIN] {
