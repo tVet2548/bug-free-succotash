@@ -45,6 +45,9 @@ inline constexpr uint32_t kVmMaxGuestRamMiB = 1536U;
 // Virtual Display IOMobileFramebuffer (native 750x1334 @2x, 16:9)
 inline constexpr uint32_t kGuestFbWidth = 750U;
 inline constexpr uint32_t kGuestFbHeight = 1334U;
+// Keep the verbose APFS console above XNU's managed pages (docs/display_path.md).
+inline constexpr uint64_t kConsoleReserve = 4ULL * 1024 * 1024;
+static_assert(kGuestFbWidth * kGuestFbHeight * 4ULL <= kConsoleReserve);
 inline constexpr uint32_t kGuestTargetFps = 60U;
 
 // Touch & 3D Touch thresholds

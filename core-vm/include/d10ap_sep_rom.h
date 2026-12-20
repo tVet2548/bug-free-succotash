@@ -12,6 +12,7 @@ namespace iosvm {
 // Models the AP-facing ROM and mailbox transport only. The
 // firmware, protected execution environment and keystore are separate.
 struct D10ApSepRom {
+    static constexpr uint32_t kTransferBytes = 0x4000;
     static constexpr uint32_t kMaskSet = 0x4000;
     static constexpr uint32_t kMaskClear = 0x4004;
     static constexpr uint32_t kTxControl = 0x4008;
@@ -161,18 +162,50 @@ struct D10ApSepRom {
 
     static uint8_t endpoint(uint64_t message) { return static_cast<uint8_t>(message); }
     static uint8_t opcode(uint64_t message) { return static_cast<uint8_t>(message >> 16U); }
-    // 15G77 transport fields only. The opcode byte does not identify a
-    // MobileKeyBag selector. Never include transfer-buffer contents in logs.
+    // AppleSEPKeyStore 15G77 uses the low seven tag bits as the request
+    // selector and an independent sequence counter in the opcode byte.
     struct KeyStoreHeader {
-        unsigned opcode;
-        unsigned tag;
+        uint8_t sequence;
+        uint8_t selector;
         unsigned inputBytes;
+        size_t inputOffset;
+        size_t outputOffset;
     };
 
-    bool decodeKeyStoreHeader(KeyStoreHeader& header) const {
-        if (!keyStoreBuffersReady() || endpoint(lastCommand_) != 0x12) return false;
-        header = {opcode(lastCommand_), unsigned(lastCommand_ >> 8U) & 0x7fU,
-                  unsigned(lastCommand_ >> 48U)};
+    bool decodeKeyStoreHeader(size_t guestRamBytes, KeyStoreHeader& header) const {
+        // SKS +0x11f796 splits the high word into a byte offset and length.
+        constexpr uint64_t reserved = 0x00000000ff008000ULL;
+        if (!keyStoreBuffersReady() || endpoint(lastCommand_) != 0x12 ||
+            (lastCommand_ & reserved)) return false;
+        const auto offset = static_cast<uint16_t>(lastCommand_ >> 32U);
+        const auto bytes = unsigned(lastCommand_ >> 48U);
+        const uint64_t input = (uint64_t{transfers[1]} << 12) - kGuestDramBase;
+        const uint64_t output = (uint64_t{transfers[2]} << 12) - kGuestDramBase;
+        if (offset > kTransferBytes || bytes > kTransferBytes - offset || guestRamBytes < kTransferBytes ||
+            input > guestRamBytes - kTransferBytes || output > guestRamBytes - kTransferBytes)
+            return false;
+        header = {opcode(lastCommand_), static_cast<uint8_t>(lastCommand_ >> 8U), bytes,
+                  static_cast<size_t>(input + offset), static_cast<size_t>(output)};
+        return true;
+    }
+
+    // Decrypted payload +0x11f728: a failed decode leaves status -13.
+    // No output bytes are published on this path.
+    bool canReplyKeyStore() const { return queued < replies.size() && keyStoreBuffersReady() &&
+        endpoint(lastCommand_) == 0x12 && !(lastCommand_ & 0x8000); }
+
+    bool replyKeyStoreData(size_t bytes) {
+        if (!canReplyKeyStore() || !bytes || bytes > kTransferBytes) return false;
+        enqueue((lastCommand_ & 0xffffffULL) | 0x8000ULL | (uint64_t{bytes} << 48));
+        return true;
+    }
+
+    bool replyKeyStoreError(int status) {
+        if (status >= 0 || status < -128 || queued == replies.size() ||
+            !keyStoreBuffersReady() || endpoint(lastCommand_) != 0x12 || (lastCommand_ & 0x8000))
+            return false;
+        enqueue((lastCommand_ & 0xffffffULL) | 0x8000ULL |
+                (uint64_t{static_cast<uint8_t>(status)} << 24));
         return true;
     }
 
@@ -194,7 +227,6 @@ private:
         ++queued;
     }
 
-    static constexpr uint32_t kTransferBytes = 0x4000;
     static constexpr uint32_t kAwaitingPage = 1; // below the first guest DRAM page
 
     bool transferFits(size_t slot, uint32_t page) const {

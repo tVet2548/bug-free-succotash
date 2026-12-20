@@ -56,6 +56,7 @@ bool DualLogger::initialize(const std::string& logsDir) {
         return false;
     }
 
+    if (guestFile_.is_open()) guestFile_.close();
     if (uartFile_.is_open()) uartFile_.close();
     if (gpuFile_.is_open()) gpuFile_.close();
 
@@ -63,6 +64,7 @@ bool DualLogger::initialize(const std::string& logsDir) {
     const std::string uartPath = logsDir + "/uart_kernel.log";
     const std::string gpuPath = logsDir + "/metal2gles.log";
 
+    guestFile_.open(logsDir + "/uart_guest.log", std::ios::out | std::ios::app);
     uartFile_.open(uartPath, std::ios::out | std::ios::app);
     gpuFile_.open(gpuPath, std::ios::out | std::ios::app);
     const bool wasInitialized = initialized_;
@@ -114,6 +116,13 @@ std::vector<std::string> DualLogger::recentLines(LogStream stream, size_t maxCou
         return ring;
     }
     return std::vector<std::string>(ring.end() - static_cast<std::ptrdiff_t>(maxCount), ring.end());
+}
+
+// Preserve the existing combined trace for diagnostics. Only guest TX goes here.
+void DualLogger::guestUart(const std::string& line) {
+    log(LogStream::UartKernel, line);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (guestFile_.is_open()) guestFile_ << line << std::endl;
 }
 
 void DualLogger::flush() {

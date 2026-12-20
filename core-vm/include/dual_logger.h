@@ -20,6 +20,7 @@ public:
     bool initialize(const std::string& logsDir);
     void log(LogStream stream, const std::string& line);
     std::vector<std::string> recentLines(LogStream stream, size_t maxCount = 64) const;
+    void guestUart(const std::string& line);
     void flush();
 
 private:
@@ -33,6 +34,7 @@ private:
     mutable std::mutex mutex_;
     bool initialized_ = false;
     std::string logsDir_;
+    std::ofstream guestFile_;
     std::ofstream uartFile_;
     std::ofstream gpuFile_;
     std::vector<std::string> uartRing_;

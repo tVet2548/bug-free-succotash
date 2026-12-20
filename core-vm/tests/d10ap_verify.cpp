@@ -1,5 +1,6 @@
 #include "paravirt_stubs.h"
 #include "d10ap_machine.h"
+#include "d10ap_sep_keystore.h"
 #include "dual_logger.h"
 #include "sandbox_ffi.h"
 #include "vm_config.h"
@@ -1898,6 +1899,35 @@ int main() {
 
         // 4) Scalar Pairwise FADDP D0, V5.2D & Scalar Indexed FMLA D0, D1, V5.D[1] & FP16 FCVT
         markStage('4');
+        // Indexed FMLA: 15G77 halt, upper register bank and double precision.
+        auto checkIndexed = [&](uint32_t word, uint64_t n, uint64_t m, uint64_t expected) {
+            emitMov64(code, 0U, n);
+            emitMov64(code, 1U, m);
+            code.push_back(0x9E670005U); // FMOV D5, X0
+            code.push_back(0x9E670007U); // FMOV D7, X0
+            code.push_back(0x9E670026U | ((word >> 16) & 16U)); // D6 or D22
+            code.push_back(word);
+            code.push_back(0x9E6600E2U); // FMOV X2, D7
+            emitMov64(code, 3U, expected);
+            code.push_back(0xEB03005FU);
+            pushFail();
+        };
+        checkIndexed(0x4F8610A7U, 0x400000003F800000ULL, 0x40000000ULL, 0x40C0000040400000ULL); // 4S, S[0]
+        checkIndexed(0x0FB610A7U, 0x400000003F800000ULL, 0x4000000000000000ULL, 0x40C0000040400000ULL); // 2S, S[1]
+        checkIndexed(0x4FC610A7U, 0x3FF0000000000000ULL, 0x4000000000000000ULL, 0x4008000000000000ULL); // 2D, D[0]
+        checkIndexed(0x5F8610A7U, 0x3F800000U, 0x40000000U, 0x40400000U); // FMLA S7, S5, V6.S[0]
+        checkIndexed(0x5FC650A7U, 0x3FF0000000000000ULL, 0x4000000000000000ULL, 0xBFF0000000000000ULL); // FMLS D7
+        checkIndexed(0x5FC690A7U, 0x3FF0000000000000ULL, 0x4000000000000000ULL, 0x4000000000000000ULL); // FMUL D7
+        // 15G77 guest halt: FSUB with destination aliasing its first source.
+        emitMov64(code, 0U, 0x4080000040400000ULL); // 4, 3
+        emitMov64(code, 1U, 0x3f80000040000000ULL); // 1, 2
+        code.push_back(0x9E670011U); // FMOV D17, X0
+        code.push_back(0x9E670020U); // FMOV D0, X1
+        code.push_back(0x4EA0D631U); // FSUB V17.4S, V17.4S, V0.4S
+        code.push_back(0x9E660222U); // FMOV X2, D17
+        emitMov64(code, 3U, 0x404000003f800000ULL); // 3, 1
+        code.push_back(0xEB03005FU);
+        pushFail();
         emitMov64(code, 0U, 0x3FF8000000000000ULL); // 1.5
         emitMov64(code, 1U, 0x4004000000000000ULL); // 2.5
         code.push_back(0x9E670005U); // FMOV D5, X0
@@ -1908,7 +1938,7 @@ int main() {
         code.push_back(0xEB03005FU); // CMP X2, X3
         pushFail();
         // FMLA D0, D5, V5.D[1] -> 4.0 + 1.5 * 2.5 = 7.75 (0x401F000000000000)
-        code.push_back(0x5F4518A0U); // FMLA D0, D5, V5.D[1]
+        code.push_back(0x5FC518A0U); // FMLA D0, D5, V5.D[1]
         code.push_back(0x9E660002U); // FMOV X2, D0
         emitMov64(code, 3U, 0x401F000000000000ULL); // 7.75
         code.push_back(0xEB03005FU); // CMP X2, X3
@@ -4639,7 +4669,7 @@ int main() {
         // beyond the end of the source file and still has to be readable.
         std::vector<uint32_t> backupCode;
         // A console clear is guest output, not a SpringBoard handoff.
-        emitMov64H(backupCode, 19U, kGuestDramBase + 0x50000000ULL);
+        backupCode.push_back(emitLdrXH(19U, 0U, offsetof(AppleArm64BootArgs, video)));
         backupCode.push_back(emitStrWH(31U, 19U, 0U));
         emitMov64H(backupCode, 19U, kD10ApUart0Base + 0x20U);
         emitMov64H(backupCode, 20U, kD10ApNvmeDiskBase);
@@ -4703,7 +4733,7 @@ int main() {
         const auto apfsLogs = DualLogger::instance().recentLines(LogStream::UartKernel, 32);
         assert(std::any_of(apfsLogs.begin(), apfsLogs.end(), [](const std::string& l) {
             return l.find("[XNU_LOADER_DT_DIAG]") != std::string::npos &&
-                l.find("-v serial=0") != std::string::npos &&
+                l.find("-v serial=3 debug=0x100") != std::string::npos &&
                 l.find("rd=disk0s2s1") != std::string::npos;
         }));
         // Repeat with the full EFI System Partition GUID from the restore DMG.
@@ -6076,16 +6106,39 @@ int main() {
         control(0x81d61c12020800ULL);
         control(0x400012050800ULL);
         D10ApSepRom::KeyStoreHeader header{};
+        constexpr size_t inputOffset = 0x81d61c000ULL - kGuestDramBase;
+        constexpr size_t outputOffset = 0x81d620000ULL - kGuestDramBase;
+        constexpr size_t mappedRam = outputOffset + 0x4000;
         constexpr uint64_t captured = 0x0064000000010412ULL;
         assert(sep.write(0x4010, captured, 8) == Result::Unsupported);
-        assert(!sep.decodeKeyStoreHeader(header) && !sep.irqAsserted());
+        assert(!sep.decodeKeyStoreHeader(mappedRam, header) && !sep.irqAsserted());
         assert(!sep.keyStoreBuffersReady()); // Output size alone is insufficient.
         control(0x81d62012030800ULL);
         assert(sep.keyStoreBuffersReady());
-        assert(!sep.decodeKeyStoreHeader(header)); // Last write was EP0 registration.
+        assert(!sep.decodeKeyStoreHeader(mappedRam, header)); // Last write was EP0 registration.
         assert(sep.write(0x4010, captured, 8) == Result::Unsupported);
-        assert(sep.decodeKeyStoreHeader(header));
-        assert(header.opcode == 1 && header.tag == 4 && header.inputBytes == 100);
+        assert(!sep.decodeKeyStoreHeader(mappedRam - 1, header));
+        assert(sep.decodeKeyStoreHeader(mappedRam, header));
+        assert(header.sequence == 1 && header.selector == 4 && header.inputBytes == 100);
+        assert(header.inputOffset == inputOffset && header.outputOffset == outputOffset);
+        for (unsigned seq = 0; seq < 256; ++seq) {
+            const uint64_t word = 0x0064000000000112ULL | (uint64_t{seq} << 16);
+            assert(sep.write(0x4010, word, 8) == Result::Unsupported);
+            assert(sep.decodeKeyStoreHeader(mappedRam, header));
+            assert(header.sequence == seq && header.selector == 1 && !sep.irqAsserted());
+        }
+        constexpr auto lastFit = captured | (0x3f9cULL << 32);
+        assert(sep.write(0x4010, lastFit, 8) == Result::Unsupported);
+        assert(sep.decodeKeyStoreHeader(mappedRam, header));
+        assert(header.inputOffset == inputOffset + 0x3f9c);
+        assert(!sep.replyKeyStoreError(0) && !sep.replyKeyStoreError(-129));
+        assert(sep.replyKeyStoreError(-3) && sep.irqAsserted());
+        assert(sep.read(0x4038, 8) == 0xfd018412ULL && !sep.irqAsserted());
+        for (const uint64_t invalid : {lastFit | (1ULL << 32), captured | 0x8000ULL, captured | 0x1000000ULL,
+                                       0x4001000000010412ULL}) {
+            assert(sep.write(0x4010, invalid, 8) == Result::Unsupported);
+            assert(!sep.decodeKeyStoreHeader(mappedRam, header) && !sep.irqAsserted());
+        }
         assert(!sep.irqAsserted());
         assert(sep.write(0x4010, 0x10412, 4) == Result::Register);
         assert(sep.write(0x4014, 0x00640000, 4) == Result::Unsupported);
@@ -6093,6 +6146,75 @@ int main() {
         assert(sep.write(0x4010, 0x010812, 8) == Result::Unsupported);
         assert(!sep.irqAsserted());
         std::cout << "D10 SEP ROM and transfer registration OK\n";
+    }
+
+    {
+        // Synthetic envelope with a three-byte blob and one byte of padding.
+        std::array<uint8_t, 104> body{};
+        auto validState = [](const uint8_t* data, size_t size) {
+            return checkKeyStoreLayout(4, data, size) == KeyStoreLayout::Valid;
+        };
+        body[0] = 72;
+        assert(validState(body.data(), 100));
+        assert(checkKeyStoreLayout(1, body.data(), 100) == KeyStoreLayout::Valid);
+        assert(checkKeyStoreLayout(3, body.data(), 92) == KeyStoreLayout::Valid);
+        assert(checkKeyStoreLayout(3, body.data(), 100) == KeyStoreLayout::Invalid);
+        assert(checkKeyStoreLayout(2, body.data(), 92) == KeyStoreLayout::Valid);
+        assert(checkKeyStoreLayout(2, body.data(), 100) == KeyStoreLayout::Invalid);
+        for (size_t n = 0; n < 100; ++n)
+            assert(checkKeyStoreLayout(1, body.data(), n) == KeyStoreLayout::Invalid);
+        for (unsigned n = 0; n < 256; ++n) {
+            body[88] = static_cast<uint8_t>(n);
+            const auto expected = n >= 5 && n <= 8 ? KeyStoreLayout::Valid : KeyStoreLayout::Invalid;
+            assert(checkKeyStoreLayout(3, body.data(), 100) == expected);
+        }
+        body[88] = 0;
+        body[96] = 3;
+        assert(validState(body.data(), body.size()));
+        assert(!validState(body.data(), 103)); // Missing padding.
+        body[96] = 5;
+        assert(!validState(body.data(), body.size())); // Oversize blob.
+        body[99] = 0xff;
+        assert(!validState(body.data(), body.size()));
+        body[99] = 0;
+        body[96] = 0;
+        body[76] = 1;
+        assert(!validState(body.data(), 100)); // Request result must be zero.
+        body[76] = 0;
+        body[0] = 73;
+        assert(!validState(body.data(), 100)); // Padded context shifts the minimum to 104.
+        assert(!validState(body.data(), 99)); // Truncated metadata.
+        assert(validState(body.data(), 104));
+        body[80] = 1; // Shifted result.
+        assert(!validState(body.data(), 104));
+        body[80] = 0;
+        body[0] = 65; // 68 padded bytes, result at 72, blob count at 92.
+        body[92] = 3;
+        assert(validState(body.data(), 100));
+        assert(checkKeyStoreLayout(1, body.data(), 100) == KeyStoreLayout::Valid);
+        assert(checkKeyStoreLayout(3, body.data(), 88) == KeyStoreLayout::Valid);
+        body.fill(0);
+        assert(validState(body.data(), 28));
+        body[0] = body[1] = body[2] = body[3] = 0xff;
+        assert(!validState(body.data(), 28)); // Padding must not wrap to zero.
+        assert(keyStoreRequestError(4, body.data(), 28) == -13);
+        body.fill(0);
+        body[0] = 72;
+        body[32] = 1;
+        assert(keyStoreRequestError(4, body.data(), 100) == 0); // Protected body.
+#ifdef IOSVM_SEP_OPENSSL
+        body[32] = 0;
+        body[20] = 1;
+        body[80] = 1;
+        // Python hashlib.sha256(body[20:100]).digest()[:16].
+        const uint8_t tag[] = {0x3c,0x4b,0xac,0xdd,0x11,0x28,0xba,0x15,
+                               0x46,0xbb,0x07,0xf1,0x8d,0x25,0x8d,0xb5};
+        std::memcpy(body.data() + 4, tag, sizeof(tag));
+        assert(keyStoreRequestError(4, body.data(), 100) == -3);
+        assert(keyStoreRequestError(1, body.data(), 100) == 0);
+        body[88] ^= 1;
+        assert(keyStoreRequestError(4, body.data(), 100) == -13);
+#endif
     }
 
     // Part Z: I2C SMSTA is write-1-to-clear; echoing the driver's clear mask back panicked

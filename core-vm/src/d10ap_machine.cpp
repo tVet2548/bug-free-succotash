@@ -1,6 +1,7 @@
-#include "hfs_data_seed.h"
 #include "d10ap_machine.h"
+#include "d10ap_sep_keystore.h"
 #include "virtual_sep_key.h"
+#include "system_bag_volume.h"
 #include "dual_logger.h"
 #include "sandbox_ffi.h"
 #include "vm_config.h"
@@ -560,6 +561,7 @@ bool D10ApMachine::start(const VmBootConfig& cfg) {
         uartLineBuf_.clear();
         uartLinesCount_ = 0;
         uartRegs_.fill(0U);
+        bridgeCounterControls_.fill(0U);
         insnCount_.store(0);
         gpuFramesPresented_.store(0);
         guestFbWrites_.store(0);
@@ -605,6 +607,7 @@ bool D10ApMachine::start(const VmBootConfig& cfg) {
     hostCounterStart_ = monotonicCounterTicks();
     guestCounterStart_ = hostCounterStart_;
     videoConsole_ = apfsRootPartition && cfg.verboseBoot && !cfg.safeMode;
+    if (videoConsole_) fbOffset_.store(guestRamSize_ - kConsoleReserve, std::memory_order_release);
     slowBootEnd_.store(apfsRootPartition ? UINT64_MAX : hostCounterStart_);
     if (apfsRootPartition) {
         DualLogger::instance().log(LogStream::UartKernel,
@@ -651,6 +654,9 @@ bool D10ApMachine::start(const VmBootConfig& cfg) {
         sepRxIrq_ = loadedKernel_.sepRxIrq;
         sepUnsupportedMask_ = 0;
         sepKeyStoreTraceCount_ = 0;
+#ifdef IOSVM_TRACE_SEP_READS
+        sepReadTrace_.reset();
+#endif
         wdtRegs_.regs.fill(0U);
         wdtRegs_.initializedLogged = false;
         wdtRegs_.basePhys = (loadedKernel_.hasWdtNode && loadedKernel_.wdtRegPhys != 0ULL)
@@ -678,6 +684,11 @@ bool D10ApMachine::start(const VmBootConfig& cfg) {
         aesIrq_ = loadedKernel_.aesIrq;
     }
     initSepKey(true);
+    if (!openDataVolume(true)) {
+        stop();
+        lastError_ = "Cannot initialize private restore volume";
+        return false;
+    }
     initAesUid();
     initHardwareFromDt();
 
@@ -733,8 +744,8 @@ bool D10ApMachine::start(const VmBootConfig& cfg) {
         " | Slirp=" + (cfg.hostWifiSlirp ? "10.0.2.15" : "OFF") +
         " | SymbioticStubs=" + std::to_string(stubSummary.stubbedServiceCount));
 
-    // Guest framebuffer @ 0x850000000 begins pure #000000 black (unwritten).
-    // Only real guest ARM64 stores into 0x850000000 may populate pixels.
+    // Guest framebuffer begins pure #000000 black (unwritten).
+    // Only real guest ARM64 stores into the framebuffer may populate pixels.
 
     const uint32_t threads = std::clamp(cfg.vcpuCount, 1U, 4U);
     activeVcpuCount_.store(threads);
@@ -781,6 +792,9 @@ void D10ApMachine::stop() {
     }
     {
         std::lock_guard<std::mutex> ioLock(ioMutex_);
+        if (!dataVolume_.close())
+            DualLogger::instance().log(LogStream::UartKernel, "[DATA] fsync failed on close");
+        dataStart_ = 0;
         cowBlocks_.clear();
         apcieState_ = ApcieState{};
         dartDevices_.clear();
@@ -1203,6 +1217,7 @@ SnapshotResult D10ApMachine::loadSnapshot(const std::string& snapshotPath, const
         uartLineBuf_.clear();
         uartLinesCount_ = hdr.uartLinesCount;
         uartRegs_.fill(0U);
+        bridgeCounterControls_.fill(0U);
         insnCount_.store(hdr.insnCount);
         gpuFramesPresented_.store(0);
         fbOffset_.store(hdr.fbOffset, std::memory_order_release);
@@ -1261,6 +1276,9 @@ SnapshotResult D10ApMachine::loadSnapshot(const std::string& snapshotPath, const
         sepRom_ = hdr.sepRom;
         sepUnsupportedMask_ = 0;
         sepKeyStoreTraceCount_ = 0;
+#ifdef IOSVM_TRACE_SEP_READS
+        sepReadTrace_.reset();
+#endif
         syncSepRxIrqLocked();
         aic_.targetCpu.fill(1U);
         aic_.numExtInts = 256U;
@@ -1282,6 +1300,11 @@ SnapshotResult D10ApMachine::loadSnapshot(const std::string& snapshotPath, const
     }
     openStorageBackingFiles();
     initSepKey(false);
+    if (!openDataVolume(false)) {
+        stop();
+        res.messageVi = "Cannot reopen private restore volume";
+        return res;
+    }
     initAesUid();
     initHardwareFromDt();
     paravirtStubs_.reset(cfg.dummyStubsEnabled, cfg.hostWifiSlirp);
@@ -1380,7 +1403,7 @@ void D10ApMachine::noteFramebufferWrite(uint64_t offset) {
         DualLogger::instance().log(LogStream::Metal2Gles, msg);
     }
     // XNU clears the initial scanout and draws a cursor long before userspace.
-    if (videoConsole_ && offset == 0x50000000ULL) return;
+    if (videoConsole_ && (offset == guestRamSize_ - kConsoleReserve || offset == 0x50000000ULL)) return;
     if (!springBoardReady_.load() && !springBoardReady_.exchange(true)) {
         if (slowBootEnd_.load() == UINT64_MAX) slowBootEnd_.store(monotonicCounterTicks());
         watchdog_.setSpringBoardPhase(true);
@@ -1855,6 +1878,38 @@ bool D10ApMachine::resolveHostPathInSandbox(const std::string& relPath, std::str
     return true;
 }
 
+bool D10ApMachine::openDataVolume(bool allowCreate) {
+    if (!dataStart_) return true;
+    const auto dir = config_.sandboxRoot + "/sep-state";
+    if (allowCreate && ::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) return false;
+#ifdef IOSVM_SEP_OPENSSL
+    if (!sepKeyPresent_) return false;
+    bool created = false;
+    const bool ready = dataVolume_.open(dir, allowCreate, [&](int fd) {
+        VirtualSystemBag::Blob blob{};
+        bag_volume::Envelope envelope{};
+        bag_volume::WipeInfo info{};
+        auto& sector = auxNs_[6];
+        if (!dataVolume_.loadLocker(sector, true) ||
+            !bag_volume::seedWipeInfo(sector, info) ||
+            !systemBag_.create(sepKey_) || !systemBag_.save(VirtualSystemBag::temporary, blob) ||
+            !bag_volume::seal(info, VirtualSystemBag::encode(blob), envelope) ||
+            !bag_volume::install(fd, envelope) || !dataVolume_.saveLocker(sector.data(), sector.size())) return false;
+        systemBag_.reset();
+        created = true;
+        return dataVolume_.loadLocker(auxNs_[6], false) && bag_volume::reload(fd, systemBag_, sepKey_, &auxNs_[6]);
+    }, [&](int fd) {
+        return dataVolume_.loadLocker(auxNs_[6], false) && bag_volume::reload(fd, systemBag_, sepKey_, &auxNs_[6]);
+    });
+    if (!ready) return false;
+    DualLogger::instance().log(LogStream::UartKernel, created ?
+        "[DATA] Provisioned and verified system bag" : "[DATA] Loaded existing system bag");
+    return true;
+#else
+    return dataVolume_.open(dir, allowCreate, [](int) { return true; }, [](int) { return true; });
+#endif
+}
+
 uint32_t D10ApMachine::openStorageBackingFiles() {
     uint32_t apfsRootPartition = 0U;
     if (rootfsFd_ >= 0) {
@@ -2244,12 +2299,7 @@ uint32_t D10ApMachine::build4kGptViewLocked() {
         std::memcpy(e, src[i].ent, 128U);   // type, unique GUID, attributes and name are preserved
         put(e + 32, cursor, 8); put(e + 40, cursor + lbas - 1U, 8);
         if (restoreData && i == 1) {
-            // Unmapped sectors read as zero; seed only allocated HFS+ metadata.
-            for (const auto& word : kHfsDataSeed) {
-                auto& block = cowBlocks_[cursor * 8 + word.offset / 512];
-                for (unsigned j = 0; j < 4; ++j)
-                    block[word.offset % 512 + j] = static_cast<uint8_t>(word.value >> (24 - j * 8));
-            }
+            dataStart_ = cursor * kS;
         } else {
             segs_.push_back({cursor * kS, src[i].fileOff, src[i].bytes});
             if (restoreData) {
@@ -2380,6 +2430,12 @@ bool D10ApMachine::diskReadBytes(uint64_t byteOffset, uint8_t* dst, size_t len) 
         const uint64_t blk = cur / 512ULL;
         const size_t blkOff = static_cast<size_t>(cur % 512ULL);
         const size_t chunk = std::min<size_t>(512U - blkOff, len - pos);
+        if (dataStart_ && cur >= dataStart_ && cur - dataStart_ < RestoreVolume::size) {
+            const size_t n = std::min<uint64_t>(len - pos, RestoreVolume::size - (cur - dataStart_));
+            if (!dataVolume_.read(cur - dataStart_, dst + pos, n)) return false;
+            pos += n;
+            continue;
+        }
         auto it = cowBlocks_.find(blk);
         if (it != cowBlocks_.end()) {
             std::memcpy(dst + pos, it->second.data() + blkOff, chunk);
@@ -2408,6 +2464,12 @@ bool D10ApMachine::diskWriteBytes(uint64_t byteOffset, const uint8_t* src, size_
         const uint64_t blk = cur / 512ULL;
         const size_t blkOff = static_cast<size_t>(cur % 512ULL);
         const size_t chunk = std::min<size_t>(512U - blkOff, len - pos);
+        if (dataStart_ && cur >= dataStart_ && cur - dataStart_ < RestoreVolume::size) {
+            const size_t n = std::min<uint64_t>(len - pos, RestoreVolume::size - (cur - dataStart_));
+            if (!dataVolume_.write(cur - dataStart_, src + pos, n)) return false;
+            pos += n;
+            continue;
+        }
         auto it = cowBlocks_.find(blk);
         if (it == cowBlocks_.end()) {
             std::array<uint8_t, 512> base{};
@@ -3583,6 +3645,7 @@ void D10ApMachine::processNvmeSubmissionQueueLocked(uint16_t qid, std::vector<ui
             const uint64_t totalLbas = diskBackingBytes() >> lbaShift_;
             switch (opcode) {
                 case 0x00U: // Flush
+                    if (!dataVolume_.sync()) sc = 0x0006U;
                     break;
                 case 0x01U: // Write
                 case 0x02U: { // Read
@@ -3594,12 +3657,19 @@ void D10ApMachine::processNvmeSubmissionQueueLocked(uint16_t qid, std::vector<ui
                     const uint64_t slba = static_cast<uint64_t>(cdw10) | (static_cast<uint64_t>(cdw11) << 32);
                     const uint32_t nlb = (cdw12 & 0xFFFFU) + 1U;
                     const uint64_t xferBytes = static_cast<uint64_t>(nlb) * lbaBytes;
-                    if (nlb == 0U || slba + nlb > nsLbas || xferBytes > (8ULL * 1024ULL * 1024ULL)) {
+                    if (nlb == 0U || slba >= nsLbas || nlb > nsLbas - slba || xferBytes > (8ULL * 1024ULL * 1024ULL)) {
                         sc = 0x0080U; // LBA Out of Range
                         break;
                     }
                     if (nsid != 1U) {
                         auto& store = auxNs_[nsid];
+#ifdef IOSVM_SEP_OPENSSL
+                        if (nsid == 6 && dataStart_ &&
+                            (store.size() != RestoreVolume::lockerSize || xferBytes != store.size() || slba)) {
+                            sc = 0x0004U;
+                            break;
+                        }
+#endif
                         if (store.empty()) store.assign(static_cast<size_t>(nsLbas * lbaBytes), 0U);
                         if (nsid == 5U && store.size() >= 8192U && store[0] == 0U) {
                             // NVRAM namespace (type 5): IODTNVRAM parses this image; blank NAND has no partition.
@@ -3613,6 +3683,12 @@ void D10ApMachine::processNvmeSubmissionQueueLocked(uint16_t qid, std::vector<ui
                         } else if (!transferNvmePrpDataLocked(prp1, prp2, aux.data(), aux.size(), false)) {
                             sc = 0x0004U;
                         } else {
+#ifdef IOSVM_SEP_OPENSSL
+                            if (nsid == 6 && dataStart_ && !dataVolume_.saveLocker(aux.data(), aux.size())) {
+                                sc = 0x0006U;
+                                break;
+                            }
+#endif
                             std::memcpy(store.data() + slba * lbaBytes, aux.data(), aux.size());
                         }
                         break;
@@ -4354,9 +4430,15 @@ void transformAesBlock(AesBlock& block, const AesSchedule& keys, int rounds, boo
 
 void D10ApMachine::initSepKey(bool allowCreate) {
     sepKey_.fill(0);
+#ifdef IOSVM_SEP_OPENSSL
+    systemBag_.reset();
+#endif
     sepKeyPresent_ = false;
     if (!sepBase_) return;
     const std::string directory = config_.sandboxRoot + "/sep-state";
+    struct stat existing{};
+    if (dataStart_ && (::lstat((directory + "/data-v1.hfs").c_str(), &existing) == 0 || errno != ENOENT))
+        allowCreate = false;
     const bool directoryReady = !allowCreate || ::mkdir(directory.c_str(), 0700) == 0 || errno == EEXIST;
     sepKeyPresent_ = directoryReady &&
         loadOrCreateVirtualSepKey(directory, sepKey_, "sep-key-v1.bin", allowCreate);
@@ -4591,7 +4673,7 @@ void D10ApMachine::flushUartChar(char ch) {
             const std::string completed = uartLineBuf_;
             uartLineBuf_.clear();
             uartLinesCount_++;
-            DualLogger::instance().log(LogStream::UartKernel, completed);
+            DualLogger::instance().guestUart(completed);
             watchdog_.onUartLine(completed);
         }
     } else if (uartLineBuf_.size() < 512) {
@@ -4611,6 +4693,17 @@ void D10ApMachine::handleUartWrite(uint64_t offset, uint32_t value) {
     }
 }
 
+#ifdef IOSVM_TRACE_SEP_READS
+void D10ApMachine::traceSepRead(const uint8_t* address, uint8_t bytes) {
+    sepReadTrace_.read(static_cast<uint32_t>(address - guestRam_), bytes,
+        [](unsigned offset, unsigned length) {
+            char line[80];
+            std::snprintf(line, sizeof(line), "[SEP_READ] offset=%u bytes=%u", offset, length);
+            DualLogger::instance().log(LogStream::UartKernel, line);
+        });
+}
+#endif
+
 uint64_t D10ApMachine::readPhysicalAtPa(uint64_t paddr, uint8_t sizeBytes, const Arm64VcpuState* cpu) {
     if (paddr >= kGuestDramBase && paddr + sizeBytes <= kGuestDramBase + guestRamSize_) {
         const uint64_t off = paddr - kGuestDramBase;
@@ -4622,6 +4715,15 @@ uint64_t D10ApMachine::readPhysicalAtPa(uint64_t paddr, uint8_t sizeBytes, const
     if (sepBase_ && paddr >= sepBase_ && D10ApSepRom::handles(paddr - sepBase_, sizeBytes)) {
         std::lock_guard<std::mutex> lock(stateMutex_);
         const auto readback = sepRom_.read(paddr - sepBase_, sizeBytes);
+#ifdef IOSVM_TRACE_SEP_READS
+        if (paddr - sepBase_ == D10ApSepRom::kRxLow && readback) {
+            sepReadTrace_.reply(sizeBytes == 8 ? readback :
+                readback | (sepRom_.read(D10ApSepRom::kRxHigh, 4) << 32));
+            if ((readback & 0xffffffffULL) == 0xfd018412ULL)
+                DualLogger::instance().log(LogStream::UartKernel,
+                    "[SEP_RX] AP consumed state reply sequence=1 status=-3");
+        }
+#endif
         syncSepRxIrqLocked();
         return readback;
     }
@@ -4763,6 +4865,12 @@ uint64_t D10ApMachine::readPhysicalAtPa(uint64_t paddr, uint8_t sizeBytes, const
         return readSlirpNicMmio(paddr - kD10ApSlirpNicBase);
     }
 
+    // ApplePMGR::_readBridgeByteCounters (docs/pmgr.md). No modeled traffic.
+    if (loadedKernel_.hasD10BridgeCounters && sizeBytes == 8 &&
+        (paddr == 0x600014108ULL || paddr == 0x600014110ULL)) {
+        return 0;
+    }
+
     if ((paddr >= kD10ApPmgrBase && paddr < kD10ApPmgrBase + kD10ApPmgrSize) ||
         (paddr >= kD10ApPmuGpioBase && paddr < kD10ApPmuGpioBase + kD10ApPmuGpioSize) ||
         (paddr >= kD10ApParavirtBase && paddr < kD10ApParavirtBase + kD10ApParavirtSize) ||
@@ -4837,6 +4945,14 @@ void D10ApMachine::writePhysicalAtPa(uint64_t paddr, uint64_t value, uint8_t siz
             std::lock_guard<std::mutex> lock(stateMutex_);
             auto result = sepRom_.write(paddr - sepBase_, value, sizeBytes);
             const auto request = sepRom_.lastCommand();
+#ifdef IOSVM_TRACE_SEP_READS
+            if (paddr - sepBase_ == D10ApSepRom::kTxHigh ||
+                (paddr - sepBase_ == D10ApSepRom::kTxLow && sizeBytes == 8)) {
+                D10ApSepRom::KeyStoreHeader tx{};
+                if (sepRom_.decodeKeyStoreHeader(guestRamSize_, tx))
+                    sepReadTrace_.request(tx.sequence, static_cast<uint32_t>(tx.outputOffset));
+            }
+#endif
             const uint64_t stage = sepRom_.stagingOffset();
             // Match the exact IM4P that 15G77 copied to SEPFW. This is a
             // layout fingerprint, not authentication or execution of sepOS.
@@ -4879,18 +4995,59 @@ void D10ApMachine::writePhysicalAtPa(uint64_t paddr, uint64_t value, uint8_t siz
             syncSepRxIrqLocked();
             if (result == D10ApSepRom::WriteResult::Unsupported) {
                 D10ApSepRom::KeyStoreHeader header{};
-                if (sepRom_.decodeKeyStoreHeader(header)) {
+                if (sepRom_.decodeKeyStoreHeader(guestRamSize_, header)) {
+                    const auto* input = guestRam_ + header.inputOffset;
+#ifdef IOSVM_SEP_OPENSSL
+                    if (!sepRom_.canReplyKeyStore()) return;
+                    size_t bytes = 0;
+                    const int error = keyStoreRequestError(header.selector, input, header.inputBytes,
+                        &systemBag_, sepKeyPresent_ ? &sepKey_ : nullptr,
+                        guestRam_ + header.outputOffset, &bytes, D10ApSepRom::kTransferBytes);
+                    if (bytes && header.selector == 2 && !dataVolume_.sync()) {
+                        sepRom_.replyKeyStoreError(-1);
+                        syncSepRxIrqLocked();
+                        return;
+                    }
+                    if (bytes && sepRom_.replyKeyStoreData(bytes)) {
+                        syncSepRxIrqLocked();
+                        if (sepKeyStoreTraceCount_++ < 8)
+                            DualLogger::instance().log(LogStream::UartKernel,
+                                "[SEP_CTRL] KeyStore success selector=" + std::to_string(header.selector));
+                        return;
+                    }
+#else
+                    const int error = keyStoreRequestError(header.selector, input, header.inputBytes);
+#endif
+                    if (error && sepRom_.replyKeyStoreError(error)) {
+                        syncSepRxIrqLocked();
+                        if (sepKeyStoreTraceCount_ < 8) {
+                            ++sepKeyStoreTraceCount_;
+                            char line[128];
+                            std::snprintf(line, sizeof(line),
+                                "[SEP_CTRL] KeyStore selector=0x%02x sequence=0x%02x status=%d",
+                                unsigned(header.selector), unsigned(header.sequence), error);
+                            DualLogger::instance().log(LogStream::UartKernel, line);
+                        }
+                        return;
+                    }
                     keyStoreBlocked_ = true;
                     // Distinguish repeated mailbox writes from guest-side timeout
                     // messages. Limit UART traffic independently of other endpoints.
                     constexpr unsigned traceLimit = 8;
                     if (sepKeyStoreTraceCount_ < traceLimit) {
-                        char line[160];
+                        char line[192];
                         const auto count = ++sepKeyStoreTraceCount_;
+                        const char* layout = "unknown";
+                        switch (checkKeyStoreLayout(header.selector, input, header.inputBytes)) {
+                            case KeyStoreLayout::Valid: layout = "valid"; break;
+                            case KeyStoreLayout::Invalid: layout = "invalid"; break;
+                            case KeyStoreLayout::Unknown: break;
+                        }
                         std::snprintf(line, sizeof(line),
-                            "[SEP_CTRL] unsupported KeyStore #%u endpoint=0x12 opcode=0x%02x "
-                            "tag=0x%02x inputBytes=%u%s", count, header.opcode, header.tag,
-                            header.inputBytes, count == traceLimit ? " (trace limit)" : "");
+                            "[SEP_CTRL] unsupported KeyStore #%u endpoint=0x12 sequence=0x%02x "
+                            "selector=0x%02x inputBytes=%u layout=%s%s", count,
+                            unsigned(header.sequence), unsigned(header.selector), header.inputBytes,
+                            layout, count == traceLimit ? " (trace limit)" : "");
                         DualLogger::instance().log(LogStream::UartKernel, line);
                     }
                 } else {
@@ -5056,6 +5213,13 @@ void D10ApMachine::writePhysicalAtPa(uint64_t paddr, uint64_t value, uint8_t siz
         return;
     }
 
+    if (loadedKernel_.hasD10BridgeCounters && sizeBytes == 4 &&
+        (paddr == 0x600014100ULL || paddr == 0x600014104ULL)) {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        bridgeCounterControls_[(paddr - 0x600014100ULL) / 4] = static_cast<uint32_t>(value);
+        return;
+    }
+
     if ((paddr >= kD10ApPmgrBase && paddr < kD10ApPmgrBase + kD10ApPmgrSize) ||
         (paddr >= kD10ApPmuGpioBase && paddr < kD10ApPmuGpioBase + kD10ApPmuGpioSize) ||
         (paddr >= kD10ApParavirtBase && paddr < kD10ApParavirtBase + kD10ApParavirtSize) ||
@@ -5196,6 +5360,9 @@ bool D10ApMachine::readPhysicalChecked(uint64_t addr, uint8_t sizeBytes, Arm64Vc
     if (__builtin_expect(hostPtr != nullptr, 1)) {
         uint64_t val = 0ULL;
         std::memcpy(&val, hostPtr, sizeBytes);
+#ifdef IOSVM_TRACE_SEP_READS
+        if (!isIfetch) traceSepRead(hostPtr, sizeBytes);
+#endif
         outVal = val;
         return true;
     }
@@ -5530,6 +5697,12 @@ void D10ApMachine::runCpuLoop(uint32_t cpuIdx) {
     }
 
     uint64_t localExecuted = 0;
+#ifdef IOSVM_TRACE_MKB_INIT
+    // 15G77 keybagd --init only. Match the state call and track its address
+    // space across the syscall. Never log caller arguments or keybag data.
+    uint64_t mkbBase = 0, mkbAddressSpace = 0;
+    unsigned mkbEvents = 0;
+#endif
     bool watchForUserspace = cpuIdx == 0 && config_.watchdogAutoAbort30s;
     while (running_.load(std::memory_order_relaxed)) {
         if (__builtin_expect(cpu.halted, 0)) {
@@ -5643,6 +5816,33 @@ void D10ApMachine::runCpuLoop(uint32_t cpuIdx) {
                 }
             }
         }
+#ifdef IOSVM_TRACE_MKB_INIT
+        if (cpu.userMode && mkbEvents < 16) {
+            if (!mkbBase && insn == 0x940027b4 && (cpu.pc & 0x3fff) == 0xca0 &&
+                cpu.pc >= 0x100024ca0ULL && enteredMkb_.load()) {
+                mkbBase = cpu.pc - 0x24ca0;
+                mkbAddressSpace = cpu.ttbr0El1;
+            }
+            if (mkbBase && cpu.ttbr0El1 == mkbAddressSpace) {
+                const auto offset = cpu.pc - mkbBase;
+                switch (offset) {
+                    case 0x24ca0: case 0x24ca4: case 0x24cc8: case 0x24d08:
+                    case 0x24d44: case 0x24d58: case 0x24d9c: case 0x24e00:
+                    case 0x24f20: case 0x24590: {
+                        char line[96];
+                        std::snprintf(line, sizeof(line), "[MKB_INIT] keybagd+0x%llx",
+                                      static_cast<unsigned long long>(offset));
+                        if (offset == 0x24ca4)
+                            std::snprintf(line, sizeof(line), "[MKB_INIT] method 14 result=0x%08x",
+                                          static_cast<unsigned>(cpu.x[0]));
+                        DualLogger::instance().log(LogStream::UartKernel, line);
+                        ++mkbEvents;
+                        break;
+                    }
+                }
+            }
+        }
+#endif
         // A successful EL0 fetch marks userspace even before dyld maps
         // its shared cache. Faulting fetches take the exception path above.
         if (__builtin_expect(watchForUserspace && cpu.userMode, 0)) {
@@ -5737,7 +5937,7 @@ std::string D10ApMachine::readGuestCString(uint64_t va, const Arm64VcpuState& cp
     return out;
 }
 
-// With serial=0 the guest writes its boot diagnostics only to the display.
+// The video console can receive boot writes independently of the serial port.
 // Observe the 15G77 write_nocancel requests before normal exception dispatch.
 // Only emit known markers; never log arbitrary buffers or feed the watchdog.
 void D10ApMachine::observeBootWrite(const Arm64VcpuState& cpu) {
@@ -5801,6 +6001,9 @@ __attribute__((always_inline)) inline bool D10ApMachine::fastReadRamChecked(
         if (__builtin_expect(te.epoch == cpu.tlbEpoch && te.vaPage == vaPage && te.hostPtr != nullptr, 1)) {
             uint64_t val = 0ULL;
             std::memcpy(&val, te.hostPtr + (addr & 0xFFFULL), sizeBytes);
+#ifdef IOSVM_TRACE_SEP_READS
+            traceSepRead(te.hostPtr + (addr & 0xFFFULL), sizeBytes);
+#endif
             outVal = val;
             return true;
         }
@@ -6114,6 +6317,9 @@ bool D10ApMachine::executeFastEntry(Arm64VcpuState& cpu, const FastDecodeEntry& 
                         const uint8_t* p = te.hostPtr + (addr & 0xFFFULL);
                         std::memcpy(&v1, p, sizeBytes);
                         std::memcpy(&v2, p + sizeBytes, sizeBytes);
+#ifdef IOSVM_TRACE_SEP_READS
+                        traceSepRead(p, 2 * sizeBytes);
+#endif
                         goto ldp_done;
                     }
                 }
@@ -8926,10 +9132,8 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
                         bool isCmp = false;
                         if (u == 0U && opcode == 0x18U) r = (b23 == 0U) ? fpMaxNumIeee(a, b) : fpMinNumIeee(a, b); // FMAXNM / FMINNM
                         else if (u == 1U && b23 == 1U && opcode == 0x1AU) r = std::fabs(a - b); // FABD
-                        else if (u == 0U && b23 == 0U && opcode == 0x1BU) r = a + b;      // FADD
-                        else if (u == 0U && b23 == 1U && opcode == 0x1BU) r = a - b; // FSUB
-                        else if (u == 1U && b23 == 1U && opcode == 0x1BU) r = a * b; // FMUL
-                        else if (u == 1U && b23 == 0U && opcode == 0x1BU) r = fpMulX(a, b); // FMULX
+                        else if (u == 0U && opcode == 0x1AU) r = b23 ? a - b : a + b; // FSUB / FADD
+                        else if (b23 == 0U && opcode == 0x1BU) r = u ? a * b : fpMulX(a, b); // FMUL / FMULX
                         else if (u == 1U && b23 == 0U && opcode == 0x1FU) r = a / b; // FDIV
                         else if (u == 0U && b23 == 0U && opcode == 0x1FU) r = 2.0 - fpMulX(a, b); // FRECPS
                         else if (u == 0U && b23 == 1U && opcode == 0x1FU) r = (3.0 - fpMulX(a, b)) * 0.5; // FRSQRTS
@@ -9077,6 +9281,14 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
         }
     }
 
+    // Arm DDI 0487, FMLA/FMLS/FMUL/FMULX (by element), scalar and vector
+    // single/double encodings. Round fused operations once at lane precision.
+    auto indexedFp = [](uint32_t op, uint32_t u, uint32_t sz, double a, double b, double d) {
+        if (op == 9U) return u ? fpMulX(a, b) : a * b;
+        if (op == 5U) a = -a;
+        return sz ? std::fma(a, b, d) : std::fma(float(a), float(b), float(d));
+    };
+
     // 12b-3c. AdvSIMD Vector By Element: MLA/MLS/MUL, SMLAL/UMLAL/SMLSL/UMLSL/SMULL/UMULL{2}, FMLA/FMLS/FMUL/FMULX
     if ((insn & 0x9F000400U) == 0x0F000000U) {
         const bool q = ((insn >> 30) & 1U) != 0U;
@@ -9142,7 +9354,7 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
             cpu.vHi[rd] = newHi;
             cpu.pc = nextPc;
             return true;
-        } else if ((size >> 1) == 0U && (opcode == 0x1U || opcode == 0x5U || opcode == 0x9U)) {
+        } else if (size >= 2U && (opcode == 0x1U || opcode == 0x5U || opcode == 0x9U)) {
             const bool validFp = (opcode == 0x9U) || (u == 0U);
             const uint32_t sz = size & 1U;
             if (validFp && !(sz == 1U && (!q || L != 0U))) {
@@ -9158,10 +9370,7 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
                     const uint64_t rawD = readVecElem(rd, eLog, i);
                     const double a = (sz == 1U) ? bitsToDouble(rawA) : static_cast<double>(bitsToFloat(static_cast<uint32_t>(rawA)));
                     const double d = (sz == 1U) ? bitsToDouble(rawD) : static_cast<double>(bitsToFloat(static_cast<uint32_t>(rawD)));
-                    double r = 0.0;
-                    if (opcode == 0x1U) r = d + a * b;
-                    else if (opcode == 0x5U) r = d - a * b;
-                    else r = a * b;
+                    const double r = indexedFp(opcode, u, sz, a, b, d);
                     writeLocalElem(newLo, newHi, eLog, i, (sz == 1U) ? doubleToBits(r) : floatToBits(static_cast<float>(r)));
                 }
                 cpu.vLo[rd] = newLo;
@@ -9607,7 +9816,7 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
         const uint32_t rn = (insn >> 5) & 0x1FU;
         const uint32_t rd = insn & 0x1FU;
         const uint32_t rmFull = (M << 4) | rmRaw;
-        if ((size >> 1) == 0U && (opcode == 0x1U || opcode == 0x5U || opcode == 0x9U)) {
+        if (size >= 2U && (opcode == 0x1U || opcode == 0x5U || opcode == 0x9U)) {
             const bool validFp = (opcode == 0x9U) || (u == 0U);
             const uint32_t sz = size & 1U;
             if (validFp && !(sz == 1U && L != 0U)) {
@@ -9617,10 +9826,7 @@ bool D10ApMachine::stepInstructionSlow(Arm64VcpuState& cpu, uint32_t insn,
                 const double a = (sz == 1U) ? bitsToDouble(cpu.vLo[rn]) : static_cast<double>(bitsToFloat(static_cast<uint32_t>(cpu.vLo[rn])));
                 const double b = (sz == 1U) ? bitsToDouble(rawB) : static_cast<double>(bitsToFloat(static_cast<uint32_t>(rawB)));
                 const double d = (sz == 1U) ? bitsToDouble(cpu.vLo[rd]) : static_cast<double>(bitsToFloat(static_cast<uint32_t>(cpu.vLo[rd])));
-                double r = 0.0;
-                if (opcode == 0x1U) r = d + a * b;
-                else if (opcode == 0x5U) r = d - a * b;
-                else r = (u == 1U) ? fpMulX(a, b) : (a * b);
+                const double r = indexedFp(opcode, u, sz, a, b, d);
                 cpu.vLo[rd] = (sz == 1U) ? doubleToBits(r) : floatToBits(static_cast<float>(r));
                 cpu.vHi[rd] = 0ULL;
                 cpu.pc = nextPc;

@@ -1,6 +1,11 @@
 #pragma once
 
 #include "d10ap_sep_rom.h"
+#include "virtual_system_bag.h"
+#include "restore_volume.h"
+#ifdef IOSVM_TRACE_SEP_READS
+#include "sep_read_trace.h"
+#endif
 #include "paravirt_stubs.h"
 #include "s8000_aes_state.h"
 #include "slirp_net.h"
@@ -460,12 +465,19 @@ private:
     // The SEP ROM mailbox and its AIC line share stateMutex_.
     void syncSepRxIrqLocked();
     D10ApSepRom sepRom_;
+#ifdef IOSVM_TRACE_SEP_READS
+    SepReadTrace sepReadTrace_;
+    void traceSepRead(const uint8_t* address, uint8_t bytes);
+#endif
     uint64_t sepBase_ = 0;
     uint32_t sepRxIrq_ = 0;
     unsigned sepKeyStoreTraceCount_ = 0;
     unsigned sepUnsupportedMask_ = 0;
     std::atomic<bool> keyStoreBlocked_{false};
     std::array<uint8_t, 32> sepKey_{};
+#ifdef IOSVM_SEP_OPENSSL
+    VirtualSystemBag systemBag_;
+#endif
     bool sepKeyPresent_ = false;
 
     uint64_t aesBase_ = 0, aesSize_ = 0;
@@ -539,6 +551,9 @@ private:
     std::atomic<uint32_t> fbStrideBytes_{kGuestFbWidth * 4U};
     std::vector<uint8_t> dirtyBlocks_;
     std::vector<uint8_t> virtualDiskCache_;
+    RestoreVolume dataVolume_;
+    uint64_t dataStart_ = 0;
+    bool openDataVolume(bool allowCreate);
     int rootfsFd_ = -1;
     uint64_t rootfsBytes_ = 0;
     uint32_t lbaShift_ = 9U;
@@ -566,6 +581,7 @@ private:
 
     AicState aic_{};
     std::atomic<bool> aicHasPending_{false};
+    std::array<uint32_t, 2> bridgeCounterControls_{};
     std::string uartLineBuf_;
     std::string guestClipboardCache_;
     uint64_t uartLinesCount_ = 0;
