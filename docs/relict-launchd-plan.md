@@ -41,7 +41,15 @@ python3 -B tools/relict-provenance.py /path/to/048-19711-075.dmg /tmp/relict-map
 
 The verifier requires a live HTTPS range from the fixed Apple CDN restore URL. It pins the first 34,096 bytes (the complete BuildManifest ZIP member) and requires D10AP Erase and Update identities to agree. It checks SHA-384 while making a private DMG copy, converts that copy, and reads System volume 0 without mounting it. No local manifest fallback is accepted.
 
-It seals the extracted file descriptors against writes and resizing before checking the OS version, job definitions, SpringBoard bundle metadata and CodeDirectory hashes. The loader inherits the same sealed dyld, main image and cache descriptors for each map-only check. The seal alone says nothing about who provided the bytes. The existing prepared-root diagnostics do not inherit this verification.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:95184950cfdd7a47cbd530096fe64cae4f9b2255b4025a907e6c46cc7dd247fb -->
+
+It seals the extracted file descriptors against writes and resizing before checking the OS version, job definitions, SpringBoard bundle metadata and CodeDirectory hashes. The loader inherits the same sealed dyld, main image and cache descriptors for each map-only check. All firmware mappings in that mode lack execute permission. The seal alone says nothing about who provided the bytes. The existing prepared-root diagnostics do not inherit this verification.
+
+The [iDroid process model](https://github.com/tiann/iDroid/blob/60710777dd401b5d7846961d7ba6aebc6b7b0851/kernel/proc.h#L78-L88) holds an executable descriptor as part of the process identity. That is useful for keeping the image tied to the process after a path changes. Its [status handler](https://github.com/tiann/iDroid/blob/60710777dd401b5d7846961d7ba6aebc6b7b0851/kernel/codesign.cpp#L393-L415) treats system paths as platform binaries. That rule cannot establish the signing and enforcement state required by Relict for the original 15G77 binaries.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 Success establishes transport provenance to Apple's CDN and integrity for this invocation. It does not authenticate an Apple signing ticket, verify every resource listed in CodeResources, establish an XNU process signing blob, or grant execution. The [XNU status operation](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/bsd/kern/kern_proc.c#L1998-L2013) depends on process and enforcement state. No process status is inferred from the manifest.
 

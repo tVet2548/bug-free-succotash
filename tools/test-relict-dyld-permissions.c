@@ -27,11 +27,15 @@ static void check_permissions(uintptr_t target, const char *expected) {
 int main(int argc, char **argv) {
     if (argc != 4) fail("expected launchd, dyld and cache fixture paths");
     page = sysconf(_SC_PAGESIZE);
-    struct image launchd = map_macho(argv[1], SYSTEM_MAIN);
-    struct image dyld = map_macho(argv[2], DYLINKER);
+    struct image launchd = map_macho(argv[1], SYSTEM_MAIN, false);
+    struct image dyld = map_macho(argv[2], DYLINKER, false);
     size_t size;
     struct image cache = map_cache(argv[3], &size, true);
+    // The diagnostic may enter dyld; map-only may not make even dyld executable.
     check_permissions(dyld.entry, "r-xp");
+    struct image inspected_dyld = map_macho(argv[2], DYLINKER, true);
+    check_permissions(inspected_dyld.entry, "r--p");
+    puts("PASS: dyld text is non-executable during map-only inspection");
     check_permissions(cache.segments[0].va, "r--p");
     check_permissions(cache.segments[1].va, "rw-p");
     check_permissions(cache.segments[2].va, "r--p");

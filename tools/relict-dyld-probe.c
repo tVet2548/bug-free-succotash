@@ -143,7 +143,7 @@ static inline bool linkedit_advice(const struct image *im, uint64_t addr, uint64
            addr >= im->linkedit_va && fits(addr - im->linkedit_va, len, im->linkedit_bytes);
 }
 
-static struct image map_macho(const char *path, enum image_role role) {
+static struct image map_macho(const char *path, enum image_role role, bool inspect_only) {
     bool dylinker = role == DYLINKER;
     bool relative_entry = false;
     struct file file = open_image(path);
@@ -225,9 +225,9 @@ static struct image map_macho(const char *path, enum image_role role) {
         uint8_t *p = (uint8_t *)(im.base + (s.va - im.low));
         if (mprotect(p, s.size, PROT_READ | PROT_WRITE) < 0) sysfail("stage segment");
         memcpy(p, file.data + s.off, s.bytes);
-        // Keep the system executable non-executable while its process identity is unverified.
-        // The declared protections still describe where its entry should be.
-        int prot = role == SYSTEM_MAIN ? s.prot & ~PROT_EXEC : s.prot;
+        // Declared protections describe the entry point even when observation
+        // does not authorize an executable mapping.
+        int prot = inspect_only || role == SYSTEM_MAIN ? s.prot & ~PROT_EXEC : s.prot;
         if (prot & PROT_EXEC) __builtin___clear_cache((char *)p, (char *)p + s.bytes);
         if (mprotect(p, s.size, prot) < 0) sysfail("protect Mach-O segment");
         if (!s.off && s.bytes >= 32u + (uint64_t)cmds && (s.prot & PROT_READ)) {
@@ -1323,9 +1323,11 @@ int main(int argc, char **argv) {
         if (system_path && asprintf(&main_path, "%s%s", argv[1], system_path) < 0)
             sysfail("construct system executable path");
     }
-    struct image dyld = map_macho(dyld_path, DYLINKER);
+    bool inspect_only = map_only || (target && !diagnostic);
+    struct image dyld = map_macho(dyld_path, DYLINKER, inspect_only);
     struct image main = map_macho(system_path ? main_path : argv[2],
-                                  system_path ? SYSTEM_MAIN : credentials ? FRESH_FIXTURE : FIXTURE);
+                                  system_path ? SYSTEM_MAIN : credentials ? FRESH_FIXTURE : FIXTURE,
+                                  inspect_only);
     if (target)
         printf("%s %s entry=%#" PRIx64 " (map only)\n", target->label,
                main.relative_entry ? "LC_MAIN" : "LC_UNIXTHREAD", main.entry);
