@@ -131,12 +131,17 @@ static bool exec_contains(struct image im, uintptr_t pc, size_t n) {
     }
     return false;
 }
-enum image_role { DYLINKER, FIXTURE, LAUNCHD };
+enum image_role { DYLINKER, FIXTURE, LAUNCHD, FRESH_FIXTURE };
 
 static struct image map_macho(const char *path, enum image_role role) {
     bool dylinker = role == DYLINKER;
     bool relative_entry = false;
     struct file file = open_image(path);
+    if (role == FRESH_FIXTURE) {
+        struct stat st;
+        if (fstat(file.fd, &st)) sysfail("fixture credentials");
+        if (st.st_mode & (S_ISUID | S_ISGID)) fail("set-ID fixture unsupported");
+    }
     const uint8_t *p = file.data;
     uint32_t n = u32(p + 16), cmds = u32(p + 20), type = u32(p + 12);
     if (u32(p) != 0xfeedfacf || u32(p + 4) != 0x0100000c ||
@@ -162,7 +167,7 @@ static struct image map_macho(const char *path, enum image_role role) {
                                 u64(cmd + 48), (int)u32(cmd + 60)};
             if (!s.size && s.bytes) fail("file bytes without virtual segment");
             if (s.size && (s.prot || s.bytes)) add_segment(&im, s, file);
-        } else if (role != FIXTURE && kind == 5) {  // LC_UNIXTHREAD
+        } else if ((dylinker || role == LAUNCHD) && kind == 5) {  // LC_UNIXTHREAD
             if (has_entry || length != 288 || u32(cmd + 8) != 6 || u32(cmd + 12) != 68)
                 fail("unsupported ARM64 thread state");
             has_entry = true;
@@ -266,7 +271,13 @@ static struct image map_cache(const char *path) {
     return im;
 }
 
-static uintptr_t build_stack(uintptr_t header, const char *path) {
+struct trace_options {
+    bool denial, credentials, region;
+    uintptr_t stack_low, stack_high;
+    uint64_t cache_base;
+};
+
+static uintptr_t build_stack(uintptr_t header, const char *path, struct trace_options *opts) {
     const char prefix[] = "executable_path=";
     size_t path_bytes = strlen(path) + 1;
     if (path_bytes > 1024) fail("startup path too long");
@@ -281,6 +292,8 @@ static uintptr_t build_stack(uintptr_t header, const char *path) {
     char canary[40];
     snprintf(canary, sizeof(canary), "stack_guard=0x%016" PRIx64, random & ~UINT64_C(0xff));
     unsigned char *top = bottom + stack_size;
+    opts->stack_low = (uintptr_t)bottom;
+    opts->stack_high = (uintptr_t)top;
     top -= path_bytes;
     memcpy(top, path, path_bytes);
     uintptr_t argv0 = (uintptr_t)top;
@@ -483,10 +496,27 @@ static bool emulate_thread_pointer_read(struct user_pt_regs *r, uint32_t instruc
     return true;
 }
 
+// XNU bsd/vm/vm_unix.c: shared_region_check_np copies out one mach_vm_offset_t.
+// Only the fixture stack is eligible for this diagnostic's copyout.
+static void copy_cache_base(pid_t child, const struct trace_options *opts, uint64_t address) {
+    if (address < opts->stack_low || address > opts->stack_high - sizeof(uint64_t))
+        fail("cache result outside guest stack");
+    uint64_t word = opts->cache_base;
+    struct iovec local = {&word, sizeof(word)};
+    struct iovec remote = {(void *)(uintptr_t)address, sizeof(word)};
+    if (process_vm_writev(child, &local, 1, &remote, 1, 0) != sizeof(word))
+        fail("cache base copyout failed");
+    word = 0;
+    if (process_vm_readv(child, &local, 1, &remote, 1, 0) != sizeof(word) ||
+        word != opts->cache_base)
+        fail("cache base readback mismatch");
+}
+
 static void trace_after_set_cthread(pid_t child, const struct image *dyld,
                                     struct user_pt_regs r, uint32_t reply_port,
-                                    bool test_denial) {
-    bool denied = false;
+                                    const struct trace_options *opts) {
+    enum { STATUS, CREDENTIALS, REGION, NEXT } event = STATUS;
+    const char *labels[] = {"Fifth", "Sixth", "Seventh", "Eighth"};
     bool pending_step = false;
     struct guest_thread thread = {0};
     set_thread_pointer(&thread, r);
@@ -542,17 +572,17 @@ static void trace_after_set_cthread(pid_t child, const struct image *dyld,
         if (!WIFSTOPPED(status) || WSTOPSIG(status) != SIGTRAP ||
             stop_info(child).si_code != TRAP_TRACE) {
             printf("Emulated TPIDRRO_EL0 reads after set cthread: %u\n", reads);
-            if (decode_stop(child, dyld, denied ? "Sixth" : "Fifth", status, &r)) {
+            if (decode_stop(child, dyld, labels[event], status, &r)) {
                 if (r.regs[16] == 169)
                     printf("csops operands: pid=%" PRId32 " op=%" PRIu32 " output=%#" PRIx64
                            " size=%" PRIu64 "\n", (int32_t)r.regs[0], (uint32_t)r.regs[1],
                            (uint64_t)r.regs[2], (uint64_t)r.regs[3]);
-                if (test_denial && !denied) {
+                const uint64_t carry = UINT64_C(1) << 29;
+                if (opts->denial && event == STATUS) {
                     if (r.regs[16] != 169 || r.regs[0] || r.regs[1] || r.regs[3] != 4)
                         fail("unexpected status request; no reply written");
                     // No authenticated process state. Deny the request without
                     // touching the output pointer or returning any signing flags.
-                    const uint64_t carry = UINT64_C(1) << 29;
                     r.regs[0] = 1;  // Darwin EPERM
                     r.regs[1] = 0;
                     r.pstate |= carry;
@@ -561,7 +591,37 @@ static void trace_after_set_cthread(pid_t child, const struct image *dyld,
                     if (r.regs[0] != 1 || r.regs[1] || !(r.pstate & carry))
                         fail("csops denial writeback mismatch");
                     puts("csops denied: EPERM x0=1 x1=0 carry=1; no status written");
-                    denied = pending_step = true;
+                    event = CREDENTIALS;
+                    pending_step = true;
+                    continue;
+                }
+                if (opts->credentials && event == CREDENTIALS && r.regs[16] == 327) {
+                    // This fresh, non-set-ID guest has had no credential-changing
+                    // calls. XNU issetugid reports P_SUGID, independent of csops.
+                    r.regs[0] = 0;
+                    r.regs[1] = 0;
+                    r.pstate &= ~carry;
+                    write_regs(child, &r);
+                    r = read_regs(child);
+                    if (r.regs[0] || r.regs[1] || (r.pstate & carry))
+                        fail("issetugid reply mismatch");
+                    puts("issetugid: fresh guest x0=0 x1=0 carry=0");
+                    event = REGION;
+                    pending_step = true;
+                    continue;
+                }
+                if (opts->region && event == REGION && r.regs[16] == 294) {
+                    copy_cache_base(child, opts, r.regs[0]);
+                    r.regs[0] = r.regs[1] = 0;
+                    r.pstate &= ~carry;
+                    write_regs(child, &r);
+                    r = read_regs(child);
+                    if (r.regs[0] || r.regs[1] || (r.pstate & carry))
+                        fail("shared region reply mismatch");
+                    printf("shared_region_check_np: base=%#" PRIx64 " readback OK x0=0 x1=0 carry=0\n",
+                           opts->cache_base);
+                    event = NEXT;
+                    pending_step = true;
                     continue;
                 }
                 describe_next_message(child, r, reply_port);
@@ -575,7 +635,7 @@ static void trace_after_set_cthread(pid_t child, const struct image *dyld,
 }
 
 static void probe(struct image dyld, uintptr_t sp, bool trace_reply_port, bool trace_thread_id,
-                  bool trace_thread_pointer, bool test_denial) {
+                  bool trace_thread_pointer, const struct trace_options *opts) {
     fflush(stdout);
     alarm(20);
     pid_t child = fork();
@@ -614,7 +674,7 @@ static void probe(struct image dyld, uintptr_t sp, bool trace_reply_port, bool t
             if (ptrace(PTRACE_CONT, child, 0, 0) < 0) sysfail("continue to fourth trap");
             r = capture_trap(child, &dyld, "Fourth");
             if (trace_thread_pointer)
-                trace_after_set_cthread(child, &dyld, r, reply_port, test_denial);
+                trace_after_set_cthread(child, &dyld, r, reply_port, opts);
             else
                 puts("Stopped at fourth trap without a reply");
         } else {
@@ -632,11 +692,13 @@ int main(int argc, char **argv) {
     bool map_only = argc == 4 && !strcmp(argv[3], "--map-only");
     bool trace_reply_port = argc == 4 && !strcmp(argv[3], "--reply-port");
     bool trace_thread_id = argc == 4 && !strcmp(argv[3], "--thread-id");
-    bool test_denial = argc == 4 && !strcmp(argv[3], "--test-csops-denial");
+    bool region = argc == 4 && !strcmp(argv[3], "--region");
+    bool credentials = region || (argc == 4 && !strcmp(argv[3], "--credentials"));
+    bool test_denial = credentials || (argc == 4 && !strcmp(argv[3], "--test-csops-denial"));
     bool trace_thread_pointer = test_denial || (argc == 4 && !strcmp(argv[3], "--thread-pointer"));
     if (argc != 3 && !map_only && !trace_reply_port && !trace_thread_id && !trace_thread_pointer) {
         fprintf(stderr, "usage: %s PREPARED_ROOT --map-launchd | IOS_MAIN_MACHO "
-                        "[--map-only|--reply-port|--thread-id|--thread-pointer|--test-csops-denial]\n", argv[0]);
+                        "[--map-only|--reply-port|--thread-id|--thread-pointer|--test-csops-denial|--credentials|--region]\n", argv[0]);
         return 2;
     }
     page = sysconf(_SC_PAGESIZE);
@@ -650,13 +712,19 @@ int main(int argc, char **argv) {
     char *launchd_path = NULL;
     if (launchd && asprintf(&launchd_path, "%s/sbin/launchd", argv[1]) < 0)
         sysfail("construct launchd path");
-    struct image main = map_macho(launchd ? launchd_path : argv[2], launchd ? LAUNCHD : FIXTURE);
+    struct image main = map_macho(launchd ? launchd_path : argv[2], launchd ? LAUNCHD : credentials ? FRESH_FIXTURE : FIXTURE);
     free(launchd_path);
     struct image cache = map_cache(cache_path);
     map_darwin_commpage();
     free(dyld_path);
     free(cache_path);
-    uintptr_t sp = build_stack(main.header, launchd ? "/sbin/launchd" : "/relict/entry-probe");
+    struct trace_options opts = {
+        .denial = test_denial, .credentials = credentials, .region = region, .cache_base = cache.base
+    };
+    if (region && (cache.segments[0].va != cache.base || cache.segments[0].off ||
+                   !(cache.segments[0].prot & PROT_READ)))
+        fail("cache header is not the first readable mapping");
+    uintptr_t sp = build_stack(main.header, launchd ? "/sbin/launchd" : "/relict/entry-probe", &opts);
     printf("Mapped: dyld=%zu main=%zu cache=%zu (inactive) entry=%#" PRIx64 " stack=%#" PRIxPTR "\n",
            dyld.count, main.count, cache.count, dyld.entry, sp);
     if (launchd) {
@@ -668,7 +736,7 @@ int main(int argc, char **argv) {
     if (map_only) return 0;
 #ifdef __aarch64__
     probe(dyld, sp, trace_reply_port || trace_thread_id || trace_thread_pointer,
-          trace_thread_id || trace_thread_pointer, trace_thread_pointer, test_denial);
+          trace_thread_id || trace_thread_pointer, trace_thread_pointer, &opts);
 #else
     fail("dyld execution requires Linux AArch64");
 #endif

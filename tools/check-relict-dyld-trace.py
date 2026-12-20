@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check saved 15G77 QEMU output through csops or the denial test."""
+"""Check saved 15G77 QEMU output through the selected startup stop."""
 
 import argparse
 from pathlib import Path
@@ -33,34 +33,43 @@ EXPECTED = (
 )
 
 
-def check_trace(trace: str, denial=False) -> None:
+def check_trace(trace: str, denial=False, credentials=False, region=False) -> None:
     """Check event order and the stop boundary, not firmware or boot authenticity."""
     lines = trace.splitlines()
     if any(line.startswith("FAIL:") for line in lines):
         raise ValueError("trace reports a failure")
-    mode = "mode=4" if denial else "mode=3"
+    last_mode = 6 if region else 5 if credentials else 4 if denial else 3
+    mode = f"mode={last_mode}"
     starts = [index + 1 for index, line in enumerate(lines) if line == mode]
     if len(starts) > 1:
-        raise ValueError("trace contains more than one thread pointer run")
-    # The test init runs earlier modes before mode 3. Do not use any of
-    # their events to complete a missing step in the thread pointer run.
+        raise ValueError("trace contains more than one selected run")
+    # Earlier modes cannot supply missing events in the selected run.
     start = starts[0] if starts else 0
     detailed = any(" pc=" in line or " result=" in line for line in lines[start:])
     base = None
     replies = {"task_self_trap resume": " result=0x1", "mach_reply_port resume": " result=0x2",
                "thread_selfid resume": " result=0x1 x1=0x0 carry=0"}
     expected = EXPECTED
-    if denial:
+    if last_mode >= 4:
         if not detailed:
             raise ValueError("denial test requires register evidence")
-        extra = [("denied status", r"csops denied: EPERM x0=1 x1=0 carry=1; no status written")]
+        steps = (
+            ("denied status", r"csops denied: EPERM x0=1 x1=0 carry=1; no status written",
+             "issetugid", r"Sixth trap: x16=327 \(327\) x8=[0-9]+ dyld\+0x2ecdc"),
+            ("issetugid reply", r"issetugid: fresh guest x0=0 x1=0 carry=0",
+             "syscall 294", r"Seventh trap: x16=294 \(294\) x8=[0-9]+ dyld\+0x2ea30"),
+            ("region reply", r"shared_region_check_np: base=0x180000000 readback OK x0=0 x1=0 carry=0",
+             "syscall 338", r"Eighth trap: x16=338 \(338\) x8=[0-9]+ dyld\+0x2ee44"),
+        )
+        extra = []
         pending = "Pending step stop at unchanged PC after SIGSYS"
-        if pending in lines[start:]:
-            extra.append(("pending step", pending))
-        extra.extend([
-            ("post-denial reads", r"Emulated TPIDRRO_EL0 reads after set cthread: [0-9]+"),
-            ("issetugid", r"Sixth trap: x16=327 \(327\) x8=[0-9]+ dyld\+0x2ecdc"),
-        ])
+        for reply, result, trap, event in steps[:last_mode - 3]:
+            extra.append((reply, result))
+            after_reply = start + len(EXPECTED) - 3 + len(extra)
+            if lines[after_reply:after_reply + 1] == [pending]:
+                extra.append(("pending step", pending))
+            extra.append(("thread pointer reads", r"Emulated TPIDRRO_EL0 reads after set cthread: [0-9]+"))
+            extra.append((trap, event))
         expected = EXPECTED[:-3] + tuple(extra) + EXPECTED[-3:]
     for index, (label, pattern) in enumerate(expected, start):
         if detailed and "trap: x16=" in pattern:
@@ -97,13 +106,22 @@ def check_trace(trace: str, denial=False) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("trace", type=Path, help="saved QEMU serial log or mode 3 block")
-    parser.add_argument("--denial", action="store_true", help="require EPERM then issetugid")
+    parser.add_argument("trace", type=Path, help="saved QEMU serial log or isolated mode block")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--credentials", action="store_true", help="require issetugid then syscall 294")
+    modes.add_argument("--denial", action="store_true", help="require EPERM then issetugid")
+    modes.add_argument("--region", action="store_true", help="require region readback then syscall 338")
     args = parser.parse_args()
     try:
-        check_trace(args.trace.read_text(encoding="utf-8"), args.denial)
+        check_trace(args.trace.read_text(encoding="utf-8"), args.denial, args.credentials, args.region)
     except (OSError, ValueError) as error:
         parser.exit(1, f"Trace check failed: {error}\n")
+    if args.region:
+        print("Trace check passed: shared region readback verified; dyld reached syscall 338.")
+        return
+    if args.credentials:
+        print("Trace check passed: issetugid returned zero; dyld reached syscall 294.")
+        return
     if args.denial:
         print("Trace check passed: csops denied; dyld reached issetugid.")
         return

@@ -64,7 +64,22 @@ The original 15G77 dyld's 93 code-page hashes and sealed special slots match. It
 
 On Linux ARM64 use `--test-csops-denial` with the unsigned entry probe instead of `--thread-pointer`. Relict denies status with Darwin EPERM and carry set, leaving the output untouched. This is a local denial policy, not an authenticated process record. [Apple dyld 551](https://github.com/apple-oss-distributions/dyld/blob/ca18cbd50ff50b10eb6e87bb74885ffddcfdb80c/src/dyld.cpp#L4669-L4696) keeps signature checking required on query failure. The diagnostic never grants platform flags.
 
-QEMU with the original 15G77 dyld reached [issetugid (327)](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/bsd/kern/syscalls.master) at dyld+0x2ecdc after denial. Stop before answering: the next requirement is per-process credential history. Check the isolated run or the mode=4 serial block with `python3 tools/check-relict-dyld-trace.py --denial TRACE`. This does not execute launchd.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:d5ba28671e1e714cbb9744b654fe7f12330d30ee6c8604aca48e14991bb9a716 -->
+
+QEMU with the original 15G77 dyld reached [issetugid (327)](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/bsd/kern/syscalls.master) at dyld+0x2ecdc after denial. This mode stops before answering. Check the isolated run or the mode=4 serial block with `python3 tools/check-relict-dyld-trace.py --denial TRACE`. This does not execute launchd.
+
+## Credentials and cache location
+
+Run the Linux ARM64 probe with the same unsigned main fixture and either option below. Pass the matching option to `tools/check-relict-dyld-trace.py` and supply the isolated serial block or a log ending with that mode.
+
+- `--credentials` (mode 5) rejects set-ID files. The guest starts fresh and no credential-changing calls preceded this stop, so issetugid returns 0. [XNU](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/bsd/kern/kern_prot.c#L673-L686) reads process history. The separate Rust dispatcher tracks this with a sticky flag; hosts must mark successful transitions and inherited taint.
+- `--region` (mode 6) continues through [shared_region_check_np](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/bsd/vm/vm_unix.c#L1463-L1515). The diagnostic writes the first mapped address to a bounded guest stack slot and reads it back. On 15G77 it was 0x180000000. Mappings remain inactive for execution. The next observed call was stat64 (338) at dyld+0x2ee44. Its path argument pointed to dyld+0x366a5, the cache override marker in [Apple's cache path selection](https://github.com/apple-oss-distributions/dyld/blob/ca18cbd50ff50b10eb6e87bb74885ffddcfdb80c/dyld3/SharedCacheRuntime.cpp#L167-L176).
+
+The original APFS volume had the regular cache and neither the marker nor the development cache. A staged subset is insufficient to infer absence. Next implement guest stat64 against the System VFS with bounded path access and Darwin metadata layout. These traces do not establish cache fixups, signature authentication, or launchd entry.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 

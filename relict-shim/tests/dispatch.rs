@@ -303,3 +303,24 @@ fn csops_denial_preserves_output_and_sets_carry() {
     assert_eq!(call(&mut k, 169, &[0, 999, GUEST_BASE, 4]), BsdError(22));
     assert_eq!(k.guest_bytes(GUEST_BASE, 4).unwrap(), b"test");
 }
+
+#[test]
+fn issetugid_tracks_successful_changes_per_process() {
+    use relict_shim::{Arm64Reply, ARM64_CARRY, DARWIN_EPERM};
+    let mut k = Kernel::default();
+    assert_eq!(call(&mut k, 23, &[0]), BsdError(DARWIN_EPERM));
+    assert_eq!(call(&mut k, 327, &[u64::MAX; 8]), BsdOk(0));
+
+    k.mark_credential_change();
+    assert_eq!(
+        call(&mut k, 327, &[]).arm64_reply(ARM64_CARRY),
+        Arm64Reply::Bsd {
+            x0: 1,
+            x1: 0,
+            pstate: 0,
+        }
+    );
+    k.mark_credential_change(); // Restore the prior IDs.
+    assert_eq!(call(&mut k, 327, &[]), BsdOk(1));
+    assert_eq!(call(&mut Kernel::default(), 327, &[]), BsdOk(0));
+}

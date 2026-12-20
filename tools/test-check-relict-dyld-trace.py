@@ -44,7 +44,7 @@ class TraceTests(unittest.TestCase):
         wrapped = "mode=0\nRelict probe guest wait status: 0\nmode=3\n" + TRACE
         self.check(wrapped.replace("\n", "\r\n"), 0, "unanswered csops status query")
 
-    def test_register_evidence(self):
+    def register_lines(self):
         lines = TRACE.splitlines()
         for i in (2, 4, 6, 8, 11):
             pc = 0x100000 + int(lines[i].split("dyld+")[1], 16)
@@ -54,6 +54,10 @@ class TraceTests(unittest.TestCase):
         lines[3] += " result=0x1"
         lines[5] += " result=0x2"
         lines[7] += " result=0x1 x1=0x0 carry=0"
+        return lines
+
+    def test_register_evidence(self):
+        lines = self.register_lines()
         trace = "\n".join(lines)
         self.check(trace, 0, "unanswered csops")
         self.check(trace.replace("pc=0x12ec28", "pc=0x12ec24"), 1, "inconsistent dyld PC")
@@ -61,15 +65,53 @@ class TraceTests(unittest.TestCase):
         self.check(trace.replace("carry=0", "carry=1"), 1, "expected thread_selfid resume")
         self.check(trace.replace("x2=0x4000", "x2=0x5000"), 1, "expected csops status operands")
 
+    def denial_lines(self):
+        lines = self.register_lines()
         sixth = lines[11].replace("Fifth", "Sixth").replace("169", "327").replace("ec28", "ecdc")
         lines[13:13] = [
             "csops denied: EPERM x0=1 x1=0 carry=1; no status written",
             lines[10], sixth,
         ]
-        denial = "\n".join(lines)
+        return lines
+
+    def test_denial(self):
+        denial = "\n".join(self.denial_lines())
         self.check(denial, 0, "reached issetugid", "--denial")
         self.check(denial.replace("carry=1", "carry=0"), 1, "expected denied status", "--denial")
         self.check(denial.replace("327", "328"), 1, "expected issetugid", "--denial")
+
+    def credential_lines(self):
+        lines = self.denial_lines()
+        seventh = lines[-4].replace("Sixth", "Seventh").replace("327", "294").replace("ecdc", "ea30")
+        lines[-3:-3] = ["issetugid: fresh guest x0=0 x1=0 carry=0", lines[10], seventh]
+        return lines
+
+    def test_credentials_requires_resume_after_zero_reply(self):
+        lines = self.credential_lines()
+        seventh = lines[-4]
+        trace = "\n".join(lines)
+        self.check(trace, 0, "reached syscall 294", "--credentials")
+        wrapped = "mode=4\n" + TRACE + "mode=5\n" + trace
+        pending = "\nPending step stop at unchanged PC after SIGSYS"
+        self.check(wrapped.replace("status written", "status written" + pending),
+                   0, "reached syscall 294", "--credentials")
+        self.check(wrapped.replace("guest x0=0", "guest x0=1"), 1, "expected issetugid reply",
+                   "--credentials")
+        self.check(trace.replace(seventh, ""), 1, "expected syscall 294", "--credentials")
+        self.check(trace.replace("pc=0x12ea30", "pc=0x12ea34"), 1, "inconsistent dyld PC",
+                   "--credentials")
+
+    def test_region_requires_correct_readback_and_next_stop(self):
+        lines = self.credential_lines()
+        eighth = lines[-4].replace("Seventh", "Eighth").replace("294", "338").replace("ea30", "ee44")
+        lines[-3:-3] = [
+            "shared_region_check_np: base=0x180000000 readback OK x0=0 x1=0 carry=0",
+            lines[10], eighth,
+        ]
+        trace = "\n".join(lines)
+        self.check(trace, 0, "reached syscall 338", "--region")
+        self.check(trace.replace("0x180000000", "0x180004000"), 1, "expected region reply", "--region")
+        self.check(trace.replace(eighth, ""), 1, "expected syscall 338", "--region")
 
     def test_rejects_truncated_or_reordered_events(self):
         self.check(TRACE[:TRACE.index("csops operands")], 1, "expected csops status operands")

@@ -119,6 +119,7 @@ pub struct Kernel {
     next_address: u64,
     mapped_bytes: usize,
     exited: bool,
+    sugid: bool,
     ports: PortNamespace,
     unsupported: BTreeMap<i32, u64>,
     unsupported_overflow: u64,
@@ -148,6 +149,7 @@ impl Default for Kernel {
             next_address: GUEST_BASE + PAGE_SIZE as u64,
             mapped_bytes: 0,
             exited: false,
+            sugid: false,
             ports: PortNamespace::default(),
             unsupported: BTreeMap::new(),
             unsupported_overflow: 0,
@@ -180,6 +182,8 @@ const HANDLERS: &[(i32, Handler)] = &[
         _ => Outcome::BsdError(EINVAL),
     }),
     (197, |k, a| bsd(k.map(a))),
+    // XNU 4570 bsd/kern/kern_prot.c: issetugid reads the process P_SUGID bit.
+    (327, |k, _| Outcome::BsdOk(u64::from(k.sugid))),
 ];
 
 fn bsd(result: Result<u64, u32>) -> Outcome {
@@ -214,6 +218,13 @@ impl Dispatcher for Kernel {
 }
 
 impl Kernel {
+    /// Record a set-ID launch, inherited taint, or a successful guest
+    /// credential change. Restoring the original IDs does not clear P_SUGID.
+    /// Denied operations must not trigger this host-side notification.
+    pub fn mark_credential_change(&mut self) {
+        self.sugid = true;
+    }
+
     /// Bytes written to the synthetic stdout or stderr descriptor.
     pub fn output(&self, fd: u64) -> Option<&[u8]> {
         if !matches!(fd, 1 | 2) {

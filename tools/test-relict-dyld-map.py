@@ -58,6 +58,15 @@ def main():
                 raise AssertionError((label, result.returncode, output))
             print(f"PASS: {label}")
 
+        for mode in (0o4600, 0o2600):
+            executable.chmod(mode)
+            result = subprocess.run([probe, root, executable, "--credentials"],
+                                    capture_output=True, text=True, timeout=10)
+            if result.returncode != 1 or "set-ID fixture unsupported" not in result.stderr:
+                raise AssertionError(result)
+        executable.chmod(0o600)
+        print("PASS: credential trace rejects set-ID images")
+
         launchd = root / "sbin/launchd"
         launchd.parent.mkdir(exist_ok=True)
         cache_path.write_bytes(cache(5))
