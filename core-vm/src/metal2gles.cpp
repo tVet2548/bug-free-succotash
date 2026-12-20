@@ -1,11 +1,11 @@
 #include "metal2gles.h"
 #include "dual_logger.h"
+#include "gles_quad.h"
 #include "touch_mapper.h"
 #include "vm_config.h"
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
-#include <GLES3/gl31.h>
 #include <GLES2/gl2ext.h>
 #include <android/hardware_buffer.h>
 #include <android/native_window.h>
@@ -369,6 +369,12 @@ bool Metal2GlesPresenter::initialize(ANativeWindow* window,
     eglContext_ = ctx;
     eglSurface_ = surface;
 
+    if (!initializeGlesQuad(quadBuffer_, quadArrays_)) {
+        DualLogger::instance().log(LogStream::Metal2Gles, "GLES quad initialization failed");
+        shutdown();
+        return false;
+    }
+
     eglSwapInterval(display, vsyncEnabled_ ? 1 : 0);
 
     const char* glRenderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
@@ -617,18 +623,6 @@ bool Metal2GlesPresenter::applyDualKawaseBlurToTexture(uint32_t srcTextureId,
         return false;
     }
 
-    static constexpr float kQuadFbo[16] = {
-        -1.0f, -1.0f, 0.0f, 0.0f,
-         1.0f, -1.0f, 1.0f, 0.0f,
-        -1.0f,  1.0f, 0.0f, 1.0f,
-         1.0f,  1.0f, 1.0f, 1.0f
-    };
-
-    glEnableVertexAttribArray(0);
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), kQuadFbo);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), kQuadFbo + 2);
-
     // Pass 1: Quarter-resolution Dual Kawase Downsample -> blurFbo_ (188x334)
     glBindFramebuffer(GL_FRAMEBUFFER, blurFbo_);
     glViewport(0, 0, blurFboWidth_, blurFboHeight_);
@@ -640,7 +634,7 @@ bool Metal2GlesPresenter::applyDualKawaseBlurToTexture(uint32_t srcTextureId,
         glUniform2f(downHalfPixelLoc_, 0.5f / static_cast<float>(srcWidth), 0.5f / static_cast<float>(srcHeight));
     }
     if (downOffsetLoc_ >= 0) glUniform1f(downOffsetLoc_, blurOffset);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    drawGlesQuad(quadArrays_[1]);
 
     // Pass 2: Smooth 8-tap Tent Upscale from quarter-res blurTex_ -> dstFbo
     glBindFramebuffer(GL_FRAMEBUFFER, dstFbo);
@@ -653,7 +647,7 @@ bool Metal2GlesPresenter::applyDualKawaseBlurToTexture(uint32_t srcTextureId,
         glUniform2f(upHalfPixelLoc_, 0.5f / static_cast<float>(blurFboWidth_), 0.5f / static_cast<float>(blurFboHeight_));
     }
     if (upOffsetLoc_ >= 0) glUniform1f(upOffsetLoc_, blurOffset);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    drawGlesQuad(quadArrays_[1]);
 
     return true;
 }
@@ -706,21 +700,10 @@ bool Metal2GlesPresenter::presentLinearFramebuffer(const uint8_t* guestFbRgba,
     glViewport(static_cast<GLint>(vp.x), glY,
                static_cast<GLsizei>(vp.width), static_cast<GLsizei>(vp.height));
 
-    static constexpr float kQuad[16] = {
-        -1.0f, -1.0f, 0.0f, 1.0f,
-         1.0f, -1.0f, 1.0f, 1.0f,
-        -1.0f,  1.0f, 0.0f, 0.0f,
-         1.0f,  1.0f, 1.0f, 0.0f
-    };
-
     glUseProgram(programId_);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, textureId_);
-    glEnableVertexAttribArray(0);
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), kQuad);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), kQuad + 2);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    drawGlesQuad(quadArrays_[0]);
 
     const bool swapped = (eglSwapBuffers(static_cast<EGLDisplay>(eglDisplay_),
                                          static_cast<EGLSurface>(eglSurface_)) == EGL_TRUE);
@@ -734,6 +717,12 @@ void Metal2GlesPresenter::shutdown() {
     initialized_ = false;
     if (eglDisplay_) {
         EGLDisplay dpy = static_cast<EGLDisplay>(eglDisplay_);
+        // The unshared context also releases these objects if it is no longer current.
+        if (eglGetCurrentContext() == static_cast<EGLContext>(eglContext_)) {
+            glDeleteVertexArrays(2, quadArrays_);
+            glDeleteBuffers(1, &quadBuffer_);
+        }
+        quadBuffer_ = quadArrays_[0] = quadArrays_[1] = 0;
         eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         if (programId_) {
             glDeleteProgram(programId_);

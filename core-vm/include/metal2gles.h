@@ -127,6 +127,8 @@ private:
     AHardwareBuffer* hwBuffer_ = nullptr;
     uint32_t ahbStridePixels_ = 0;
     uint32_t textureId_ = 0;
+    uint32_t quadBuffer_ = 0;
+    uint32_t quadArrays_[2]{}; // linear framebuffer, render target
     uint32_t programId_ = 0;
     uint32_t kawaseDownProgram_ = 0;
     uint32_t kawaseUpProgram_ = 0;
