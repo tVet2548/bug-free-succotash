@@ -5,6 +5,7 @@
 #include "dual_logger.h"
 #include "sandbox_ffi.h"
 #include "vm_config.h"
+#include "private_state_directory.h"
 
 #include <cerrno>
 #include <fcntl.h>
@@ -683,10 +684,17 @@ bool D10ApMachine::start(const VmBootConfig& cfg) {
         aesSize_ = loadedKernel_.aesRegSize;
         aesIrq_ = loadedKernel_.aesIrq;
     }
-    initSepKey(true);
-    if (!openDataVolume(true)) {
+    const auto stateError = preparePrivateState(true);
+    if (stateError.empty()) initSepKey(true);
+    errno = 0;
+    if (!stateError.empty() || !openDataVolume(true)) {
+        const int volumeErrno = errno;
+        const auto error = stateError.empty() ?
+            "Cannot initialize private restore volume: " + privateStatePath() +
+                " (errno=" + std::to_string(errno) + ")" : stateError;
+        DualLogger::instance().log(LogStream::UartKernel, "[PRIVATE_STATE] " + error);
         stop();
-        lastError_ = "Cannot initialize private restore volume";
+        lastError_ = error;
         return false;
     }
     initAesUid();
@@ -1299,10 +1307,17 @@ SnapshotResult D10ApMachine::loadSnapshot(const std::string& snapshotPath, const
         aesIrq_ = hdr.aesIrq;
     }
     openStorageBackingFiles();
-    initSepKey(false);
-    if (!openDataVolume(false)) {
+    const auto stateError = preparePrivateState(false);
+    if (stateError.empty()) initSepKey(false);
+    errno = 0;
+    if (!stateError.empty() || !openDataVolume(false)) {
+        const int volumeErrno = errno;
+        const auto error = stateError.empty() ?
+            "Cannot reopen private restore volume: " + privateStatePath() +
+                " (errno=" + std::to_string(errno) + ")" : stateError;
+        DualLogger::instance().log(LogStream::UartKernel, "[PRIVATE_STATE] " + error);
         stop();
-        res.messageVi = "Cannot reopen private restore volume";
+        res.messageVi = error;
         return res;
     }
     initAesUid();
@@ -1878,10 +1893,29 @@ bool D10ApMachine::resolveHostPathInSandbox(const std::string& relPath, std::str
     return true;
 }
 
+std::string D10ApMachine::privateStatePath() const {
+    return config_.privateStateDirectory.empty() ? config_.sandboxRoot + "/sep-state" :
+        config_.privateStateDirectory;
+}
+
+std::string D10ApMachine::preparePrivateState(bool allowCreate) const {
+    if (config_.privateStateDirectory.empty() || !dataStart_) return {};
+    const auto check = checkPrivateStateDirectory(privateStatePath(),
+        config_.sandboxRoot + "/sep-state", allowCreate);
+    DualLogger::instance().log(LogStream::UartKernel, "[PRIVATE_STATE] requested=" + privateStatePath() + " path=" + check.path +
+        " existed=" + std::to_string(check.existed) + " mkdir=" + check.creation +
+        " writable=" + std::to_string(check.writable) + " errno=" + std::to_string(check.error) +
+        " freeBytes=" + std::to_string(check.freeBytes) + " statvfs_errno=" + std::to_string(check.spaceError));
+    if (check.error == 0) return {};
+    return "Cannot prepare private restore volume: " + check.path + " (" + check.creation +
+        ", errno=" + std::to_string(check.error) + ": " + std::strerror(check.error) + ")";
+}
+
 bool D10ApMachine::openDataVolume(bool allowCreate) {
     if (!dataStart_) return true;
-    const auto dir = config_.sandboxRoot + "/sep-state";
-    if (allowCreate && ::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) return false;
+    const auto dir = privateStatePath();
+    if (config_.privateStateDirectory.empty() && allowCreate &&
+        ::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) return false;
 #ifdef IOSVM_SEP_OPENSSL
     if (!sepKeyPresent_) return false;
     bool created = false;
@@ -4435,16 +4469,20 @@ void D10ApMachine::initSepKey(bool allowCreate) {
 #endif
     sepKeyPresent_ = false;
     if (!sepBase_) return;
-    const std::string directory = config_.sandboxRoot + "/sep-state";
+    const std::string directory = privateStatePath();
     struct stat existing{};
     if (dataStart_ && (::lstat((directory + "/data-v1.hfs").c_str(), &existing) == 0 || errno != ENOENT))
         allowCreate = false;
-    const bool directoryReady = !allowCreate || ::mkdir(directory.c_str(), 0700) == 0 || errno == EEXIST;
+    const bool directoryReady = (!config_.privateStateDirectory.empty() && dataStart_) || !allowCreate ||
+        ::mkdir(directory.c_str(), 0700) == 0 || errno == EEXIST;
+    if (directoryReady) errno = 0;
     sepKeyPresent_ = directoryReady &&
         loadOrCreateVirtualSepKey(directory, sepKey_, "sep-key-v1.bin", allowCreate);
+    const int stateErrno = errno;
     DualLogger::instance().log(LogStream::UartKernel, sepKeyPresent_ ?
         "[SEP_STATE] Virtual key loaded" :
-        "[SEP_STATE] Virtual key unavailable; check private state directory");
+        "[SEP_STATE] Virtual key unavailable: " + directory + " (errno=" +
+            std::to_string(stateErrno) + ")");
 }
 
 void D10ApMachine::initAesUid() {

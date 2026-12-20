@@ -1,4 +1,4 @@
-use ikernel_core::{Call, Dispatcher, Kernel, Outcome, GUEST_BASE, PAGE_SIZE};
+use relict_shim::{Call, Dispatcher, Kernel, Outcome, GUEST_BASE, PAGE_SIZE};
 use Outcome::*;
 
 fn call(k: &mut dyn Dispatcher, number: i32, args: &[u64]) -> Outcome {
@@ -147,7 +147,7 @@ fn bad_path_pointer_and_unsupported_flags_are_rejected() {
 
 #[test]
 fn darwin_replies_set_only_the_bsd_carry_bit() {
-    use ikernel_core::{Arm64Reply, ARM64_CARRY};
+    use relict_shim::{Arm64Reply, ARM64_CARRY};
     let flags = 0x9000_0000;
     assert_eq!(
         BsdError(14).arm64_reply(flags),
@@ -221,7 +221,7 @@ fn read_checks_buffer_even_at_eof_and_handles_zero_length() {
 
 #[test]
 fn seeded_dispatch_fuzz() {
-    use ikernel_core::{Arm64Reply, ARM64_CARRY};
+    use relict_shim::{Arm64Reply, ARM64_CARRY};
     let mut state = 0x5a19_c0de_a2ff_ca81_u64;
     let mut next = || {
         state ^= state << 13;

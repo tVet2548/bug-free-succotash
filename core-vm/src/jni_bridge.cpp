@@ -206,13 +206,14 @@ Java_com_iosvm_u11plus_NativeVmBridge_nativeGetRecentLogs(
 JNIEXPORT jboolean JNICALL
 Java_com_iosvm_u11plus_NativeVmBridge_nativeStartD10ApVm(
         JNIEnv* env, jobject /*thiz*/,
-        jstring sandboxRoot, jstring rootfsPath, jboolean verboseBoot, jboolean hostWifiSlirp,
+        jstring sandboxRoot, jstring rootfsPath, jstring privateStateDirectory, jboolean verboseBoot, jboolean hostWifiSlirp,
         jboolean dummyStubs, jboolean watchdog30s, jboolean safeMode,
         jboolean reduceShaderLoad) {
     std::lock_guard<std::mutex> lock(gVmMutex);
     iosvm::VmBootConfig cfg{};
     cfg.sandboxRoot = jstringToStd(env, sandboxRoot);
     cfg.rootfsPath = jstringToStd(env, rootfsPath);
+    cfg.privateStateDirectory = jstringToStd(env, privateStateDirectory);
     cfg.verboseBoot = (verboseBoot == JNI_TRUE);
     cfg.hostWifiSlirp = (hostWifiSlirp == JNI_TRUE);
     cfg.dummyStubsEnabled = (dummyStubs == JNI_TRUE);
@@ -406,7 +407,7 @@ Java_com_iosvm_u11plus_NativeVmBridge_nativeSaveSnapshot(
 JNIEXPORT jstring JNICALL
 Java_com_iosvm_u11plus_NativeVmBridge_nativeLoadSnapshot(
         JNIEnv* env, jobject /*thiz*/,
-        jstring snapshotPath, jstring sandboxRoot, jstring rootfsPath,
+        jstring snapshotPath, jstring sandboxRoot, jstring rootfsPath, jstring privateStateDirectory,
         jboolean verboseBoot, jboolean hostWifiSlirp,
         jboolean dummyStubs, jboolean watchdog30s,
         jboolean reduceShaderLoad) {
@@ -414,6 +415,7 @@ Java_com_iosvm_u11plus_NativeVmBridge_nativeLoadSnapshot(
     iosvm::VmBootConfig cfg{};
     cfg.sandboxRoot = jstringToStd(env, sandboxRoot);
     cfg.rootfsPath = jstringToStd(env, rootfsPath);
+    cfg.privateStateDirectory = jstringToStd(env, privateStateDirectory);
     cfg.verboseBoot = (verboseBoot == JNI_TRUE);
     cfg.hostWifiSlirp = (hostWifiSlirp == JNI_TRUE);
     cfg.dummyStubsEnabled = (dummyStubs == JNI_TRUE);

@@ -7,7 +7,7 @@ name = "core_sandbox"
 version = "0.1.0"
 
 [[package]]
-name = "ikernel-core"
+name = "relict-shim"
 version = "0.1.0"
 dependencies = [
  "core_sandbox",

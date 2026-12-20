@@ -2,7 +2,7 @@ name: Build iOS11 Userspace VM APK (arm64-v8a)
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, coderabbit/cross-device-compatibility-plan/eff9fe95 ]
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
@@ -73,23 +73,26 @@ jobs:
         with:
           targets: aarch64-linux-android
 
-      - name: Test and cross-build ikernel core and Android probe
+      - name: Test and cross-build Relict shim and Android probe
         run: |
           NDK_TOOLCHAIN="${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${NDK_TOOLCHAIN}/aarch64-linux-android${API_LEVEL}-clang"
-          cargo test --locked --manifest-path ikernel-core/Cargo.toml --quiet
-          cargo build --locked --manifest-path ikernel-core/Cargo.toml --target "${RUST_TARGET}" --release
-          mkdir -p ikernel-artifacts
-          cp "ikernel-core/target/${RUST_TARGET}/release/libikernel_core.a" ikernel-artifacts/
+          c++ -std=c++17 -Wall -Wextra -Werror -Icore-vm/include core-vm/tests/private_state_directory_verify.cpp -o /tmp/relict-private-state-check
+          /tmp/relict-private-state-check
+          cargo test --locked --manifest-path relict-shim/Cargo.toml --quiet
+          cargo build --locked --manifest-path relict-shim/Cargo.toml --target "${RUST_TARGET}" --release
+          mkdir -p relict-shim-artifacts
+          cp "relict-shim/target/${RUST_TARGET}/release/librelict_shim.a" relict-shim-artifacts/
           "${CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER}" -O2 -Wall -Wextra -Werror -fPIE -pie \
             -Wl,-z,max-page-size=16384,-z,common-page-size=16384 \
-            tools/ikernel-probe.c -o ikernel-artifacts/ikernel-probe
+            tools/relict-probe.c -o relict-shim-artifacts/relict-probe
+          install -Dm755 relict-shim-artifacts/relict-probe app/src/main/jniLibs/arm64-v8a/librelict_probe.so
 
-      - name: Upload ikernel arm64 artifacts
+      - name: Upload Relict shim arm64 artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ikernel-arm64-android
-          path: ikernel-artifacts/
+          name: relict-shim-arm64-android
+          path: relict-shim-artifacts/
           if-no-files-found: error
 
       - name: Cache Cargo dependencies
@@ -246,6 +249,7 @@ jobs:
           test -f "$APK_PATH"
           unzip -l "$APK_PATH" | grep -E "lib/arm64-v8a/(libcore_vm|libcore_sandbox|lib7zz_exec|libc\+\+_shared)\.so"
           rm -rf /tmp/apk_elf_check && mkdir -p /tmp/apk_elf_check
+          unzip -Z1 "$APK_PATH" | grep -Fx "lib/arm64-v8a/librelict_probe.so"
           unzip -j -o "$APK_PATH" "lib/arm64-v8a/*.so" -d /tmp/apk_elf_check
           "${NDK_TOOLCHAIN}/llvm-readelf" -d /tmp/apk_elf_check/libcore_vm.so | tee /tmp/apk_elf_check/vm_needed.txt
           grep -E "NEEDED.*\[libcore_sandbox\.so\]" /tmp/apk_elf_check/vm_needed.txt

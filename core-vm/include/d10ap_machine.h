@@ -28,6 +28,7 @@ namespace iosvm {
 struct VmBootConfig {
     std::string sandboxRoot;
     std::string rootfsPath;
+    std::string privateStateDirectory;
     bool verboseBoot = false;
     bool hostWifiSlirp = true;
     bool dummyStubsEnabled = true;
@@ -554,6 +555,8 @@ private:
     RestoreVolume dataVolume_;
     uint64_t dataStart_ = 0;
     bool openDataVolume(bool allowCreate);
+    std::string privateStatePath() const;
+    std::string preparePrivateState(bool allowCreate) const;
     int rootfsFd_ = -1;
     uint64_t rootfsBytes_ = 0;
     uint32_t lbaShift_ = 9U;

@@ -1,8 +1,10 @@
 <!-- coderabbit-ai-generated:v1 -->
 
-<!-- coderabbit-ai-generated-section:v1:761be5821c692bbe2eff587d7e106e6413ed4472780fecaf880abbec01507479 -->
+<!-- coderabbit-ai-generated-section:v1:dcb990a8c60ebaa7009d96dc823a061bd6e86acb777f51dfa85db9484ebfe822 -->
 
-# Relict ikernel: Phase 0
+# Relict shim: Phase 0
+
+The ikernel-like approach credits iDroid as its inspiration.
 
 **Scope.** Native arm64 iOS userland on non-root Android 9, without guest-kernel boot, is a proposal. The checkout currently contains a D10AP instruction interpreter and XNU boot path ([machine interface](../core-vm/include/d10ap_machine.h)); native iOS userland has not been demonstrated here.
 

@@ -60,6 +60,7 @@ object NativeVmBridge {
     external fun nativeStartD10ApVm(
         sandboxRoot: String,
         rootfsPath: String,
+        privateStateDirectory: String,
         verboseBoot: Boolean,
         hostWifiSlirp: Boolean,
         dummyStubs: Boolean,
@@ -99,6 +100,7 @@ object NativeVmBridge {
         snapshotPath: String,
         sandboxRoot: String,
         rootfsPath: String,
+        privateStateDirectory: String,
         verboseBoot: Boolean,
         hostWifiSlirp: Boolean,
         dummyStubs: Boolean,

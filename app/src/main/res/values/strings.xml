@@ -34,4 +34,5 @@
     <string name="btn_import_folder">Nhập Thư Mục Đã Giải Nén</string>
     <string name="btn_process_ios_files">Xử Lý &amp; Kiểm Tra File iOS</string>
     <string name="hint_import_archive">Chọn .ipsw, bộ chia .7z.part01/.part02, .zip, hoặc tệp kernelcache/devicetree/rootfs. Hỗ trợ giải mã IM4P/complzss/LZFSE sang kernelcache.raw.</string>
+    <string name="btn_run_probe">Run probe</string>
 </resources>

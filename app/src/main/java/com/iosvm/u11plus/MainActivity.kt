@@ -321,6 +321,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.btnRunProbe.setOnClickListener {
+            startActivity(Intent(this, ProbeActivity::class.java))
+        }
+
         binding.btnBootXnu.setOnClickListener {
             if (!NativeVmBridge.isNativeLoaded) {
                 binding.tvSelfTestReport.text = "Không thể khởi chạy VM: ${NativeVmBridge.nativeLoadError}"
@@ -335,6 +339,7 @@ class MainActivity : AppCompatActivity() {
                 val started = NativeVmBridge.nativeStartD10ApVm(
                     sandboxRoot = sandboxRoot.absolutePath,
                     rootfsPath = rootfsFilePath,
+                    privateStateDirectory = File(filesDir, "sep-state").absolutePath,
                     verboseBoot = s.verboseBoot,
                     hostWifiSlirp = s.hostWifiSlirp,
                     dummyStubs = s.dummyStubsEnabled,
@@ -442,6 +447,7 @@ class MainActivity : AppCompatActivity() {
                     snapshotPath = snapFile.absolutePath,
                     sandboxRoot = sandboxRoot.absolutePath,
                     rootfsPath = rootfsFilePath,
+                    privateStateDirectory = File(filesDir, "sep-state").absolutePath,
                     verboseBoot = s.verboseBoot,
                     hostWifiSlirp = s.hostWifiSlirp,
                     dummyStubs = s.dummyStubsEnabled,

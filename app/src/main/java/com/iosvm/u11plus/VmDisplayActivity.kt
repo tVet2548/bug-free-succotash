@@ -317,6 +317,7 @@ class VmDisplayActivity : AppCompatActivity(), SurfaceHolder.Callback, Choreogra
                     snapshotPath = snapFile.absolutePath,
                     sandboxRoot = sandboxRoot.absolutePath,
                     rootfsPath = rootfsFilePath,
+                    privateStateDirectory = File(filesDir, "sep-state").absolutePath,
                     verboseBoot = s.verboseBoot,
                     hostWifiSlirp = s.hostWifiSlirp,
                     dummyStubs = s.dummyStubsEnabled,
