@@ -643,10 +643,27 @@ static bool cache_stat(pid_t child, const struct trace_options *opts,
     return true;
 }
 
+// Identify the observed 15G77 trieWalk and read_uleb128 instruction layout.
+// This fingerprint selects a tracing optimization only. It never authorizes
+// execution or changes page permissions, signing policy or the syscall filter.
+static bool known_lookup(struct image dyld) {
+    const size_t size = 0x12c34 - 0x129d0;
+    uintptr_t start = dyld.base + 0x129d0;
+    if (!exec_contains(dyld, start, size) ||
+        !exec_contains(dyld, dyld.base + 0x1944, 4) ||
+        !exec_contains(dyld, dyld.base + 0x16a8, 4)) return false;
+    const uint8_t *bytes = (const uint8_t *)start;
+    uint64_t fingerprint = UINT64_C(14695981039346656037);
+    for (size_t i = 0; i < size; ++i)
+        fingerprint = (fingerprint ^ bytes[i]) * UINT64_C(1099511628211);
+    return fingerprint == UINT64_C(0x7f0ed47775203eff);
+}
+
 // PTRACE_SINGLESTEP loses the exclusive reservation before STXR. Let the
 // guest CPU run the observed LDAXR/CBNZ/STXR/CBNZ loop as one unit. Stop
 // at either exit without changing the guest instructions or the lock.
-static bool run_bounded_sequence(pid_t child, struct image dyld, struct user_pt_regs *r) {
+static bool run_bounded_sequence(pid_t child, struct image dyld, struct user_pt_regs *r,
+                                 bool lookup) {
     static const uint32_t sequence[] = {0x885ffc09, 0x35000089, 0x88097c08, 0x35ffffa9};
     static const uint32_t sequence64[] = {0xc85fff49, 0xb5000089, 0xc809ff48, 0x35ffffa9};
     static const uint32_t release[] = {0x885f7c01, 0x8809fc1f, 0x35ffffc9};
@@ -663,14 +680,18 @@ static bool run_bounded_sequence(pid_t child, struct image dyld, struct user_pt_
         r->regs[23] >= r->regs[28] && r->regs[23] - r->regs[28] <= 1024 * 1024 &&
         !(r->regs[23] & 7) && !(r->regs[28] & 7);
     bool unlock = !memcmp((const void *)pc, release, sizeof(release));
-    if (!scan && !unlock && memcmp((const void *)pc, sequence, sizeof(sequence)) &&
+    if (!lookup && !scan && !unlock && memcmp((const void *)pc, sequence, sizeof(sequence)) &&
         memcmp((const void *)pc, sequence64, sizeof(sequence64))) return false;
-    unsigned stops = unlock ? 1 : 2;
+    // The lookup calls only its local ULEB reader on the normal path.
+    // Stop before its RET or at either external error handler's entry.
+    static const uintptr_t lookup_exits[] = {0x12bb0, 0x1944, 0x16a8};
+    unsigned stops = lookup ? 3 : unlock ? 1 : 2;
     struct user_hwdebug_state state = {0};
     struct iovec io = {&state, 8 + stops * sizeof(state.dbg_regs[0])};
     // Linux arm64 encode_ctrl_reg: four bytes, execute, EL0, enabled.
     for (unsigned i = 0; i < stops; ++i) {
-        state.dbg_regs[i].addr = scan ? pc + (i ? 0xa4 : 0x0c)
+        state.dbg_regs[i].addr = lookup ? dyld.base + lookup_exits[i] :
+                                     scan ? pc + (i ? 0xa4 : 0x0c)
                                      : pc + (unlock ? sizeof(release) : sizeof(sequence)) + i * 4;
         state.dbg_regs[i].ctrl = (15u << 5) | (2u << 1) | 1u;
     }
@@ -678,12 +699,14 @@ static bool run_bounded_sequence(pid_t child, struct image dyld, struct user_pt_
     if (ptrace(PTRACE_CONT, child, 0, 0)) sysfail("run guest sequence");
     siginfo_t si = stopped(child, SIGTRAP);
     *r = read_regs(child);
-    if (si.si_code != TRAP_HWBKPT ||
-        (r->pc != state.dbg_regs[0].addr && (unlock || r->pc != state.dbg_regs[1].addr)))
-        fail("unexpected sequence stop");
-    state.dbg_regs[0].ctrl = state.dbg_regs[1].ctrl = 0;
+    bool matched = false;
+    for (unsigned i = 0; i < stops; ++i) {
+        if (r->pc == state.dbg_regs[i].addr) matched = true;
+        state.dbg_regs[i].ctrl = 0;
+    }
+    if (si.si_code != TRAP_HWBKPT || !matched) fail("unexpected sequence stop");
     if (ptrace(PTRACE_SETREGSET, child, NT_ARM_HW_BREAK, &io)) sysfail("clear sequence stops");
-    if (!scan) printf("Guest lock exit dyld+%#" PRIx64 "\n", (uint64_t)(r->pc - dyld.base));
+    if (!lookup && !scan) printf("Guest lock exit dyld+%#" PRIx64 "\n", (uint64_t)(r->pc - dyld.base));
     return true;
 }
 
@@ -721,7 +744,9 @@ static bool trace_after_set_cthread(pid_t child, const struct image *dyld,
     // can supply Darwin's read-only register value whenever dyld reads it,
     // without patching firmware text or touching Linux's TLS registers.
     unsigned reads = 0;
-    const unsigned budget = opts->diagnostic ? 196608 : 65536;
+    const bool fast_lookup = opts->launchd && known_lookup(*dyld);
+    unsigned lookups = 0;
+    const unsigned budget = opts->launchd ? 786432 : opts->diagnostic ? 196608 : 65536;
     for (unsigned step = 0; ; ++step) {
         // Record the CPU's selected target without resuming the tracee there.
         // Neither mapping is executable until firmware trust is established.
@@ -751,7 +776,13 @@ static bool trace_after_set_cthread(pid_t child, const struct image *dyld,
         if (opts->diagnostic && step && step % 32768 == 0)
             printf("Trace step=%u dyld+%#" PRIx64 " x0=%#" PRIx64 " x1=%#" PRIx64 "\n",
                    step, (uint64_t)(r.pc - dyld->base), (uint64_t)r.regs[0], (uint64_t)r.regs[1]);
-        if (opts->diagnostic && run_bounded_sequence(child, *dyld, &r)) continue;
+        bool lookup = fast_lookup && r.pc == dyld->base + 0x129d0;
+        if (opts->diagnostic && run_bounded_sequence(child, *dyld, &r, lookup)) {
+            if (lookup && (++lookups == 1 || lookups % 128 == 0))
+                printf("Symbol lookups: %u stop=dyld+%#" PRIx64 " step=%u\n",
+                       lookups, (uint64_t)(r.pc - dyld->base), step);
+            continue;
+        }
         if (emulate_thread_pointer_read(&r, u32((const uint8_t *)(uintptr_t)r.pc), thread)) {
             write_regs(child, &r);
             ++reads;
@@ -834,6 +865,23 @@ static bool trace_after_set_cthread(pid_t child, const struct image *dyld,
                 if (opts->records && event == NEXT && stats < CACHE_FILES &&
                     r.regs[16] == 338 && cache_stat(child, opts, dyld, &r)) {
                     ++stats;
+                    pending_step = true;
+                    continue;
+                }
+                // The diagnostic guest has no DTrace device in its /dev.
+                // dyld 551 registers DOF sections only if this open succeeds.
+                static const char helper[] = "/dev/dtracehelper";
+                if (opts->launchd && queried_region && r.regs[16] == 5 &&
+                    r.regs[1] == 2 && exec_contains(*dyld, r.regs[0], sizeof(helper)) &&
+                    !memcmp((const void *)(uintptr_t)r.regs[0], helper, sizeof(helper))) {
+                    r.regs[0] = 2; // Darwin ENOENT
+                    r.regs[1] = 0;
+                    r.pstate |= carry;
+                    write_regs(child, &r);
+                    r = read_regs(child);
+                    if (r.regs[0] != 2 || r.regs[1] || !(r.pstate & carry))
+                        fail("open register mismatch");
+                    puts("open: /dev/dtracehelper O_RDWR ENOENT x0=2 x1=0 carry=1");
                     pending_step = true;
                     continue;
                 }
@@ -1027,7 +1075,7 @@ static void check_filter(void) {
 static int probe(struct image dyld, uintptr_t sp, bool trace_reply_port, bool trace_thread_id,
                   bool trace_thread_pointer, const struct trace_options *opts) {
     fflush(stdout);
-    alarm(opts->diagnostic ? 150 : 20);
+    alarm(opts->launchd ? 360 : opts->diagnostic ? 150 : 20);
     pid_t child = filtered_child();
     bool observed = true;
     struct user_pt_regs r = read_regs(child);

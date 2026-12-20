@@ -21,7 +21,13 @@ The last two commands require ARM64 Linux with seccomp and ptrace. The map-only 
 
 <!-- coderabbit-ai-generated-section:v1:d5b4e4b1088b68d064111146bd6ea7f4c6aacae3538a30d4c7c67b455e5c61f7 -->
 
-- The default 196,608-step budget expired at `dyld+0x12aa4`, inside [`ImageLoader::trieWalk`](https://github.com/apple-oss-distributions/dyld/blob/ca18cbd50ff50b10eb6e87bb74885ffddcfdb80c/src/ImageLoader.cpp#L1219-L1300). This was a supervisor limit. The traced child was reaped with wait status `0x9` after supervisor SIGKILL, and the probe reported failure with wait status `0x100`.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:59d0d45bc9975f0ec46ffd532ea1ce936c7948334f4743c8cba210584df2be94 -->
+
+- The earlier 196,608-step budget expired at `dyld+0x12aa4`, inside [`ImageLoader::trieWalk`](https://github.com/apple-oss-distributions/dyld/blob/ca18cbd50ff50b10eb6e87bb74885ffddcfdb80c/src/ImageLoader.cpp#L1219-L1300). This was a supervisor limit. The traced child was reaped with wait status `0x9` after supervisor SIGKILL, and the probe reported failure with wait status `0x100`.
+
+<!-- /coderabbit-ai-generated:v1 -->
 - A separate synthetic ARM64 Linux test observed branch targets for both non-executable images and confirmed the supervisor stopped the tracees at those boundaries. The Linux permissions regression checks real page protections in both host tests and the native CI fixture job.
 
 <!-- /coderabbit-ai-generated:v1 -->
@@ -29,7 +35,13 @@ The last two commands require ARM64 Linux with seccomp and ptrace. The map-only 
 
 <!-- coderabbit-ai-generated-section:v1:51de9b4503f8c0daa0ed81243de0719191b99a3580de42d66f2065dde25b2ede -->
 
-- The downloaded archive matched the repository's pinned SHA-256 and its manifest listed 15G77 / D10AP. The cache's 269,036 page hashes matched. Launchd's 79 code pages and sealed slots matched when its embedded `__TEXT,__info_plist` supplied the [Info.plist slot](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/osfmk/kern/cs_blobs.h#L91-L106). The generic offline verifier alone reports that slot as missing. The cache, dyld and launchd have ad hoc directories and no CMS signer. This evidence establishes archive identity and internal consistency. The separate authenticated process and cache trust gate in the [launch plan](relict-launchd-plan.md#critical-path-and-exit-criteria) remains open.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:96be01ac0bae8046867eeeaa5a8437b537b02228f9d5b7919931d99f60999882 -->
+
+- The downloaded archive matched the repository's pinned SHA-256 and its manifest listed 15G77 / D10AP. The cache's 269,036 page hashes matched. Launchd's 79 code pages and sealed slots matched when its embedded `__TEXT,__info_plist` supplied the [Info.plist slot](https://github.com/apple-oss-distributions/xnu/blob/xnu-4570.71.2/osfmk/kern/cs_blobs.h#L91-L106). The offline verifier now reads that section directly and rejects conflicting or unsealed metadata. The cache, dyld and launchd have ad hoc directories and no CMS signer. This evidence establishes archive identity and internal consistency. The separate authenticated process and cache trust gate in the [launch plan](relict-launchd-plan.md#critical-path-and-exit-criteria) remains open.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
@@ -41,6 +53,18 @@ The last two commands require ARM64 Linux with seccomp and ptrace. The map-only 
 
 A scratch build changed only the diagnostic budget to 786,432 steps and the probe alarm to 360 seconds. With the same firmware and permissions, it advanced past the default cutoff and exhausted the larger budget at `dyld+0x12b48`, still in export-symbol lookup. The traced child wait status was `0x9`; the probe wait status was `0x100`. Neither run reported a guest fault, an unsupported trap or a cache branch target. The longer trace does not establish when symbol lookup would finish.
 
-The next tracing step is to observe completion of symbol binding with less single-step overhead while preserving both execution boundaries and syscall interception. Runtime cache or launchd entry still requires authenticated firmware and verified process policy. No real launchd instruction, daemon startup or HTC execution was observed.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:9b425ad9b22a4cdfe352e461aa5507b02ee88c1223d25e8010cd0f3617155379 -->
+
+## Real launchd image: observed libSystem target
+
+The launchd diagnostic now uses a 786,432-step ceiling and a 360-second alarm. For the measured dyld 551 lookup routine, hardware breakpoints stop before return or at either external error handler. An instruction fingerprint selects this optimization; it has no signing authority. A different routine falls back to single stepping.
+
+In ARM64 Linux under QEMU, standalone dyld completed over 1,024 observed lookups. It issued selector 5 at `dyld+0x2e6c4` for `/dev/dtracehelper` with O_RDWR. The isolated diagnostic exposes no DTrace device. Returning ENOENT with carry set left dyld free to handle [optional DOF registration](https://github.com/apple-oss-distributions/dyld/blob/ca18cbd50ff50b10eb6e87bb74885ffddcfdb80c/src/dyld.cpp). Dyld resumed and issued thread_self_trap at `dyld+0x2d6fc` before selecting `0x18002ca8c` with LR at `dyld+0xf1a4`. This matches the [libSystem initializer](relict-dyld-first-trap.md#compare-lc_main-startup-with-and-without-libsystem).
+
+Run `python3 tools/test-relict-launchd-trace.py TRACE` on the serial log from a Linux init wrapper invoking `/probe / --launchd --console /cache.bin` and printing its wait status as `QEMU init: / probe wait status=0`. The supervisor stopped the child (0x9) before the first cache instruction. The probe itself exited 0. Runtime cache or launchd entry still requires authenticated firmware and verified process policy. No real launchd instruction, daemon startup or HTC execution was observed.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
