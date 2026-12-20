@@ -29,3 +29,10 @@ assert handler.returncode == 77, (handler.returncode, handler.stderr)
 assert handler.stderr.strip() == "Child entering intentional fault", handler.stderr
 check_start("Start after masked-SIGSYS crash handler")
 print("ARM64: Start, SIGSEGV isolation, immediate Start and masked-SIGSYS regression passed")
+macho = subprocess.run([program, "--static-macho"], capture_output=True, text=True, timeout=8)
+assert macho.returncode == 0, (macho.returncode, macho.stdout, macho.stderr)
+assert macho.stdout.splitlines() == [
+    "Hello from static Darwin ARM64!",
+    "PASS: Darwin write (4) and exit (1) trapped",
+], macho.stdout
+print("ARM64: static Mach-O loaded, trapped write and exit, and exited with status 0")

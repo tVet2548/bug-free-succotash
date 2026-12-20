@@ -40,20 +40,24 @@ open class ProbeActivity : AppCompatActivity() {
         }
         val run = Button(this).apply { text = if (launchScreen) "Start" else "Run probe" }
         val crash = Button(this).apply { text = "Test child crash" }
-        fun start(crashTest: Boolean) {
+        val macho = Button(this).apply { text = "Run static Darwin sample" }
+        fun start(mode: String? = null) {
             run.isEnabled = false
             crash.isEnabled = false
+            macho.isEnabled = false
             copy.isEnabled = false
             result.text = "Running…"
             lifecycleScope.launch {
-                result.text = withContext(Dispatchers.IO) { runChild(crashTest) }
+                result.text = withContext(Dispatchers.IO) { runChild(mode) }
                 copy.isEnabled = true
                 run.isEnabled = true
                 crash.isEnabled = true
+                macho.isEnabled = true
             }
         }
-        run.setOnClickListener { start(false) }
-        crash.setOnClickListener { start(true) }
+        run.setOnClickListener { start() }
+        crash.setOnClickListener { start("--crash-test") }
+        macho.setOnClickListener { start("--static-macho") }
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val pad = (16 * resources.displayMetrics.density).toInt()
@@ -61,6 +65,7 @@ open class ProbeActivity : AppCompatActivity() {
             addView(run)
             if (launchScreen) {
                 addView(crash)
+                addView(macho)
                 addView(Button(this@ProbeActivity).apply {
                     text = "Run probe"
                     setOnClickListener {
@@ -74,19 +79,24 @@ open class ProbeActivity : AppCompatActivity() {
         setContentView(ScrollView(this).apply { addView(panel) })
     }
 
-    private fun runChild(crashTest: Boolean): String {
+    private fun runChild(mode: String?): String {
+        val crashTest = mode == "--crash-test"
         val uname = Os.uname()
         val header = "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})\n" +
             "Probe ABI: arm64-v8a; device ABIs: ${Build.SUPPORTED_ABIS.joinToString()}\n" +
             "uname: ${uname.sysname} ${uname.release} ${uname.version} ${uname.machine}"
         val binary = if (launchScreen) "librelict_guest.so" else "librelict_probe.so"
         val executable = File(applicationInfo.nativeLibraryDir, binary)
-        val log = File(filesDir, if (launchScreen) "relict-guest.log" else "relict-probe.log")
+        val log = File(filesDir, when {
+            mode == "--static-macho" -> "relict-static-macho.log"
+            launchScreen -> "relict-guest.log"
+            else -> "relict-probe.log"
+        })
         val body = try {
             if (!executable.isFile || !executable.canExecute()) {
                 throw IOException("Probe missing or not executable: ${executable.absolutePath}")
             }
-            val command = listOf(executable.absolutePath) + if (crashTest) listOf("--crash-test") else emptyList()
+            val command = listOf(executable.absolutePath) + listOfNotNull(mode)
             val child = ProcessBuilder(command).redirectErrorStream(true).start()
             val collect = FutureTask {
                 child.inputStream.buffered().use { input ->

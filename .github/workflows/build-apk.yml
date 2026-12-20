@@ -53,6 +53,8 @@ jobs:
       - name: Run guest and crash isolation tests on ARM64 Linux
         run: |
           cargo build --locked --manifest-path relict-shim/Cargo.toml --features fixture --release
-          cc -O2 -Wall -Wextra -Werror tools/relict-guest.c tools/relict-guest.S \
+          bash tools/build-relict-macho.sh clang /tmp/relict-static-hello
+          cc -O2 -Wall -Wextra -Werror '-DRELICT_MACHO_PATH="/tmp/relict-static-hello"' \
+            tools/relict-guest.c tools/relict-guest.S tools/relict-macho.c tools/relict-macho-embed.S \
             relict-shim/target/release/librelict_shim.a -pthread -ldl -lm -o /tmp/relict-guest
           python3 tools/test-relict-guest.py /tmp/relict-guest
